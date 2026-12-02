@@ -125,11 +125,13 @@ from ._cupy import CUPY_AVAILABLE
 from ._potential import (
     PotentialGPU,
 )
+from ._orbit import orbit
 __all__ = [
     # optional-GPU flag
     "CUPY_AVAILABLE",
     # potential class
     "PotentialGPU",
+    "orbit",                # GPU orbit integration in a PotentialGPU
     # snapshot dict + fitting
     "create_snapshot_dict",
     "fit_potential",

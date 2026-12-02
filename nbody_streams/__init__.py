@@ -38,6 +38,7 @@ from . import fast_sims
 from . import viz
 try:
     from . import agama_helper
+    from .agama_helper import orbit
     _AGAMA_HELPER_AVAILABLE = True
 except ImportError:
     _AGAMA_HELPER_AVAILABLE = False
@@ -87,6 +88,8 @@ __all__ = [
     "fast_sims",
     "viz",
     "agama_helper",
+    # GPU orbit integration in a PotentialGPU (with agama_helper)
+    "orbit",
     # GPU tree-code (present only when libtreeGPU.so is built)
     "tree_gpu",
     "tree_gravity_gpu",

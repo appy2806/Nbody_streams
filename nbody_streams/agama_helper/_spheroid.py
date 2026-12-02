@@ -78,9 +78,13 @@ except ImportError:
 # code (_recentre.py: ``r = (float)(p - c)``) the float64 -> T conversion
 # happens in registers, after the float64 scaling, with no separate cast pass.
 # All kernels are all-raw and launched with ``size=N``.
-_PREAMBLE = r"""
+_TINY_SRC = r"""
 template <typename T> __device__ T tiny_() { return sizeof(T) == 4 ? T(1e-30) : T(1e-300); }
+"""
 
+# Density profile, shared with the orbit integrator (_orbit.py), which has its
+# own tiny_() from the analytic kernels.
+_PROFILE_SRC = r"""
 template <typename T> __device__ T ipow_(T x, int n) {
     T r = T(1);
     for (int k = 0; k < n; ++k) r *= x;
@@ -118,6 +122,8 @@ __device__ T sph_rho(T u2, int ig, int ibg, T alpha, T beta, T gamma, T cut, T x
     return rho;
 }
 """
+
+_PREAMBLE = _TINY_SRC + _PROFILE_SRC
 
 _PROFILE_ARGS = 'int32 ig, int32 ibg, T alpha, T beta, T gamma, T cut, T xi'
 _POS_ARGS = 'raw float64 pos, float64 inv_a'

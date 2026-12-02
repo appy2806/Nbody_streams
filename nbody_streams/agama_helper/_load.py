@@ -303,9 +303,13 @@ def load_agama_evolving_potential(
     center : array-like or str or Path, optional
         Galactic centre — same forms as :func:`load_agama_potential`.
     interp_linear : bool, optional
-        Linear (``True``, default) vs. cubic-spline interpolation.  For
-        ``.ini`` sources, the value parsed from the file is used unless this
-        argument overrides it.
+        How the potential is blended in time between snapshots: linearly
+        between the two bracketing snapshots (``True``, default), or the
+        nearest snapshot alone (``False``), which makes the force jump at
+        the midpoint between snapshot times.  This is Agama's ``interpLinear``;
+        neither Agama nor the GPU class offers a cubic interpolation of
+        snapshots.  For ``.ini`` sources, the value parsed from the file is
+        used unless this argument overrides it.
     keep_lm_mult : list of int or (int, int), optional
         **Multipole only.** Filter applied to every snapshot.
         Raises :exc:`TypeError` if the coef files are CylSpline.

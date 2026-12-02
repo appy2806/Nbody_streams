@@ -410,7 +410,9 @@ class _CoefTimeAxisMixin:
             Directory for the per-snapshot coef files; defaults to *ini_path*'s
             parent.  File names are prefixed with the ``.ini`` stem.
         interp_linear : bool, optional
-            Linear (``True``, default) vs. cubic-spline interpolation in time.
+            Written as ``interpLinear``: blend linearly between the two
+            bracketing snapshots (``True``, default) or use the nearest
+            snapshot alone (``False``).
 
         Returns
         -------

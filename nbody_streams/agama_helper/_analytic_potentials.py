@@ -130,11 +130,19 @@ template <typename T> __device__ __forceinline__ T tiny_() { return sizeof(T) ==
 
 _LOAD = 'T x = (T)pos[3*i], y = (T)pos[3*i + 1], z = (T)pos[3*i + 2];\n'
 
+# Source of every model, keyed by kernel name.  The orbit integrator
+# (_orbit.py) turns the same ``params``/``phi``/``force`` bodies into device
+# functions, so a model is written once and both paths evaluate the same code.
+_KERNEL_SOURCES: dict = {}
+
 
 def _make_kernels(name: str, params: str, phi: str, force: str, deriv: str,
                   rho: str = None, preamble: str = ''):
     """Build the (phi, force, deriv, rho) kernels of one model.  *params*
     unpacks ``par`` into named T constants and is shared by all four."""
+    _KERNEL_SOURCES[name] = dict(params=params, phi=phi, force=force,
+                                 preamble=preamble)
+
     def k(body, suffix):
         if body is None:
             return None
