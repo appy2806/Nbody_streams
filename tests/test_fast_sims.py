@@ -281,3 +281,104 @@ class TestICGenerators:
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  agama.orbit across Agama versions                                      ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+class TestAgamaOrbitCompat:
+    """`_agama_orbit` returns the same layout with and without `separateTime`."""
+
+    IC = np.array([
+        [8.0, 0.0, 0.0, 0.0, 200.0, 0.0],
+        [12.0, 0.0, 3.0, 0.0, 150.0, 20.0],
+        [20.0, 1.0, 0.0, 10.0, 100.0, 0.0],
+    ])
+
+    @pytest.fixture()
+    def legacy_agama(self, monkeypatch):
+        """Make `agama.orbit` behave like an Agama without `separateTime`."""
+        from nbody_streams.fast_sims import _common
+
+        real_orbit = agama.orbit
+
+        def orbit(**kwargs):
+            if "separateTime" in kwargs:
+                raise TypeError(
+                    "this function got an unexpected keyword argument 'separateTime'"
+                )
+            try:    # newer Agama: ask for the old packed format
+                return real_orbit(separateTime=False, **kwargs)
+            except TypeError:   # older Agama: that is its only format
+                return real_orbit(**kwargs)
+
+        monkeypatch.setattr(_common.agama, "orbit", orbit)
+        monkeypatch.setattr(_common, "_ORBIT_TAKES_SEPARATE_TIME", True)
+        return _common
+
+    def test_single_orbit(self, pot_host, legacy_agama):
+        t, x = legacy_agama._agama_orbit(
+            potential=pot_host, ic=self.IC[0], time=1.0, trajsize=5,
+        )
+        assert t.shape == (5,) and x.shape == (5, 6)
+        assert legacy_agama._ORBIT_TAKES_SEPARATE_TIME is False
+
+    def test_equal_length_orbits_are_stacked(self, pot_host, legacy_agama):
+        t, x = legacy_agama._agama_orbit(
+            potential=pot_host, ic=self.IC, time=1.0, trajsize=5, verbose=False,
+        )
+        assert t.shape == (3, 5) and t.dtype == np.float64
+        assert x.shape == (3, 5, 6) and x.dtype != object
+
+    def test_unequal_length_orbits_stay_ragged(self, pot_host, legacy_agama):
+        t, x = legacy_agama._agama_orbit(
+            potential=pot_host, ic=self.IC, time=np.array([1.0, 0.5, 2.0]),
+            trajsize=0, verbose=False,
+        )
+        assert t.shape == (3,) and x.shape == (3,)
+        assert all(x[i].shape == (len(t[i]), 6) for i in range(3))
+
+    def test_other_errors_propagate(self, pot_host, legacy_agama):
+        with pytest.raises(Exception) as err:
+            legacy_agama._agama_orbit(potential=pot_host, ic=self.IC[0], bogus=1)
+        assert "separatetime" not in str(err.value).lower()
+
+    def test_streams_match_native_format(self, pot_host, monkeypatch):
+        """Spray and restricted N-body give the same answer on either path."""
+        from nbody_streams.fast_sims import (
+            _common, create_particle_spray_stream, run_restricted_nbody,
+        )
+
+        def run():
+            spray = create_particle_spray_stream(
+                pot_host=pot_host, initmass=PROG_MASS, sat_cen_present=SAT_XV,
+                scaleradius=PROG_SCALE, num_particles=200, time_total=1.0,
+                time_end=TIME_END, seed=7, verbose=False,
+            )
+            agama.setRandomSeed(7)   # the progenitor is sampled by Agama
+            restricted = run_restricted_nbody(
+                pot_host=pot_host, initmass=PROG_MASS, sat_cen_present=SAT_XV,
+                scaleradius=PROG_SCALE, num_particles=200, time_total=0.5,
+                time_end=TIME_END, verbose=False,
+            )
+            return spray["part_xv"], restricted["part_xv"]
+
+        native = run()
+
+        real_orbit = agama.orbit
+
+        def orbit(**kwargs):
+            if "separateTime" in kwargs:
+                raise TypeError("unexpected keyword argument 'separateTime'")
+            try:
+                return real_orbit(separateTime=False, **kwargs)
+            except TypeError:
+                return real_orbit(**kwargs)
+
+        monkeypatch.setattr(_common.agama, "orbit", orbit)
+        monkeypatch.setattr(_common, "_ORBIT_TAKES_SEPARATE_TIME", True)
+        legacy = run()
+
+        assert _common._ORBIT_TAKES_SEPARATE_TIME is False
+        for a, b in zip(native, legacy):
+            np.testing.assert_array_equal(a, b)

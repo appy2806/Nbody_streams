@@ -22,6 +22,7 @@ except ImportError:
     AGAMA_AVAILABLE = False
 
 from ._common import (
+    _agama_orbit,
     _create_perturber_potential,
     _get_prog_GalaxyModel,
 )
@@ -504,10 +505,9 @@ def create_particle_spray_stream(
             f"Rewinding progenitor orbit: t=[{time_end - time_total:.3f}, {time_end:.3f}] "
             f"({time_total:.3f} Gyr look-back), N={N} steps."
         )
-    time_sat, orbit_sat = agama.orbit(
+    time_sat, orbit_sat = _agama_orbit(
         ic=sat_cen_present, potential=pot_host_eff,
         time=-time_total, timestart=time_end, trajsize=N,
-        separateTime=True,
     )
 
     # Reverse to forward-time order
@@ -659,7 +659,7 @@ def create_particle_spray_stream(
                 f"Integrating {len(ic_stream) - 2} stream particles "
                 f"to t={time_end:.3f} (single snapshot)."
             )
-        _, traj = agama.orbit(
+        _, traj = _agama_orbit(
             potential=pot_total,
             ic=ic_stream[:-2],
             timestart=time_seed[:-2],
@@ -667,7 +667,6 @@ def create_particle_spray_stream(
             trajsize=1,  # only the final state
             accuracy=accuracy_integ,
             verbose=verbose,
-            separateTime=True,
         )
         part_xv = traj[:, 0]  # (N, 1, 6) -> (N, 6)
 
