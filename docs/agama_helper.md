@@ -33,6 +33,7 @@ from nbody_streams import agama_helper as ah
 - [HDF5 I/O](#hdf5-io)
 - [Loading Agama potentials](#loading-agama-potentials)
 - [GPU potential evaluation (PotentialGPU)](#gpu-potential-evaluation-potentialgpu)
+- [Orbit integration (orbit)](#orbit-integration-orbit)
 - [Center parameter](#center-parameter)
 - [FIRE helpers](#fire-helpers)
 - [Comoving host frame](#comoving-host-frame)
@@ -1078,16 +1079,44 @@ read back. Rebuild from the same array or file you gave Agama.
 
 | Component | phi rel err | force rel err |
 |---|---|---|
-| Multipole l=0 (monopole) | ~1e-12 | ~1e-12 |
-| Multipole l>0 harmonics | ~1e-7 | ~1e-5 |
+| Multipole, lmax ≤ 2 (on, inside and beyond the grid) | ~1e-12 | ~1e-10 |
+| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-12 |
+| Multipole, lmax > 2, on the grid (see below) | 1e-9 to 1e-6 | ~1e-5 |
 | Disk composite (DiskAnsatz + Multipole lmax=32) | ~1e-6 | ~2e-6 |
 | CylSpline (pointwise, on the grid; off it see CylSpline section) | ~1e-15 | ~1e-14 (max 2e-11) |
 | Analytic (NFW, Hernquist, etc.) | ~1e-15 | ~1e-15 (float32: ~1e-7) |
 | `UniformAcceleration` (constant and time-dependent) | ~1e-14 | ~1e-15 |
 
-l>0 errors are a numerical floor from log-scaling derivative cancellation —
-both GPU and Agama CPU hit the same floor.  BFE fitting error for N-body data
-is typically > 1 %, so this precision floor has no practical impact.
+**Multipole: where the GPU and Agama differ, and why.** Agama has two
+evaluators for a Multipole. For lmax ≤ 2 it sums the harmonics, each a quintic
+spline in ln r (`MultipoleInterp1d`). For lmax > 2 it first tabulates, for
+every m, the sum over l of Φ_lm(r) P_lm(θ) on a grid in (ln r, θ) and
+interpolates *that* with 2-D quintic splines (`MultipoleInterp2d`), which
+costs O(mmax) rather than O(lmax²) per point. The GPU always sums the
+harmonics. Beyond the grid both continue every harmonic as a power law
+(`PowerLawMultipole`). So:
+
+- **lmax ≤ 2**: the same algorithm, and the same numbers: force to ~1e-10
+  (≤ 1e-8) on the grid, inside the first node and beyond the last; density and
+  force derivatives likewise.
+- **lmax > 2, beyond the grid**: the same power laws: force to ~1e-12.
+- **lmax > 2, on the grid**: at the radial nodes, where nothing is
+  interpolated in radius, the GPU equals the plain sum of the tabulated
+  coefficients to 1e-13 and Agama differs from it by 1e-7 to 5e-7 in the force
+  (its interpolation in θ). Between nodes the two are different interpolants
+  of the same nodal values: ~1e-5 in the force for the m12i halo (lmax = 8),
+  up to 2e-4 in the first radial segment, where the coefficients of an N-body
+  fit are noisy; a smooth triaxial model (lmax = 6) gives 3e-6.
+
+Until 2026-12 the Multipole differed from Agama by much more near and beyond
+the ends of the grid, for three reasons, all fixed: the fit of the l = 0
+power law at the centre used an outdated form and the wrong branch of the
+Lambert W function, which set the constant of the log-scaling wrongly (force
+off by up to 6e-3 in the first few radial segments); inside the first and
+beyond the last node only the l = 0 term was continued (force wrong by order
+unity inside r_min for a cusp, a 6 % step at r_max for a triaxial halo); and
+the constant 2√(2π) of the m ≠ 0 terms was wrong in its 9th digit (4e-9, also
+in CylSpline's asymptote).
 
 ### Requirements
 
@@ -1132,6 +1161,182 @@ pot = ah.PotentialGPU(type='NFW', mass=1e12, scaleRadius=20)
 The shim lives in `agama_helper/_cupy.py`; import it as
 `from ._cupy import CUPY_AVAILABLE, cp, require_cupy` in any new GPU module
 instead of importing `cupy` directly.
+
+---
+
+## Orbit integration (`orbit`)
+
+`orbit` integrates orbits on the GPU in a `PotentialGPU`. It is the
+counterpart of `agama.orbit` for the arguments listed below, and is also
+exported as `nbody_streams.orbit`.
+
+```python
+orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
+      Omega=0.0, method="dprkn8", maxNumSteps=100_000_000, dtype=np.float64)
+    -> times (N, trajsize), trajectories (N, trajsize, 6)
+```
+
+```python
+import nbody_streams as nbs
+from nbody_streams.agama_helper import PotentialGPU
+
+pot = PotentialGPU(type='NFW', mass=1e12, scaleRadius=20) \
+    + PotentialGPU(type='MiyamotoNagai', mass=5e10, scaleRadius=3, scaleHeight=0.3)
+
+# final state of every orbit
+_, xv = nbs.orbit(pot, ic, time=3.0)                       # xv: (N, 1, 6)
+
+# 200 points per orbit
+times, traj = nbs.orbit(pot, ic, time=3.0, trajsize=200)   # (N, 200), (N, 200, 6)
+
+# every orbit with its own start time, all ending at t_end (stream particles)
+_, xv = nbs.orbit(pot, ic, time=t_end - t_release, timestart=t_release)
+```
+
+Each orbit runs on its own GPU thread, with its own start time, duration and
+adaptive steps, inside one kernel launch. The potential is evaluated in that
+kernel by the same device code as `.force()`, for any combination of
+Multipole, CylSpline, the analytic models, Spheroid and UniformAcceleration
+under `+`, `Evolving`, and the `center=` / `scale=` / `orientation=` /
+`rotation=` modifiers. The kernel does not depend on the potential: it is
+compiled once (about 10 s the first time, then cached by CuPy).
+
+| Argument | Meaning | Differs from `agama.orbit` |
+|---|---|---|
+| `potential` | a `PotentialGPU` object | GPU objects only; no `agama.Potential` |
+| `ic` | `(6,)` or `(N, 6)`, NumPy or CuPy | CuPy in gives CuPy out |
+| `time` | integration time, scalar or one per orbit; negative runs backwards | |
+| `timestart` | start time, scalar or one per orbit | |
+| `trajsize` | points per orbit at intervals `\|time\| / (trajsize - 1)`; `1` is the final state | default is `1` (Agama: no trajectory); one value for all orbits; `0` is not available |
+| `accuracy` | relative accuracy of the integrator | same meaning, same default |
+| `Omega` | pattern speed of a frame rotating about z; `ic` and output are in that frame, with inertial velocities | |
+| `method` | `'dprkn8'` or `'dop853'` | default is `'dprkn8'` (Agama: `'dop853'`); no `'hermite'` |
+| `maxNumSteps` | limit on steps per orbit; the only limit on the duration of the kernel launch, which cannot be interrupted (lower it when trying out new potentials or initial conditions) | |
+| `dtype` | `float64` or `float32` output; the integration is always double | default is `float64` (Agama: `float32`) |
+
+Not available: `trajsize=0` (output at every step), per-orbit `trajsize`,
+`dtype=object` interpolators, `der`, `lyapunov`, `targets`.
+
+### Integrators
+
+Both methods are ports of Agama's steppers (`OdeStepperDPRKN8`,
+`OdeStepperDOP853` in `math_ode.cpp`): the same coefficients, error norm,
+step-size control, accuracy factor and dense output. Over the first steps of
+an orbit the two codes take the same number of steps and end within ~1e-12 kpc
+of each other; over many periods they differ by the integration error that
+`accuracy` allows. The steps are not identical to the last digit: Agama
+integrates in its internal units and `orbit` in the units of the potential, so
+the step sizes the same rules produce differ slightly from the first step on.
+
+| `method` | Scheme | In practice |
+|---|---|---|
+| `'dprkn8'` (default) | 8th-order Runge-Kutta-Nystrom for `x'' = f(x, t)` | at the same `accuracy`, about 7x smaller error with about 30 % fewer force evaluations than `'dop853'` in smooth potentials; about half the evaluations at similar error in expansions |
+| `'dop853'` | 8th-order Dormand-Prince Runge-Kutta | Agama's default |
+
+### Evolving potentials: steps end on snapshot times
+
+Linear interpolation between snapshots makes the force continuous in time but
+kinked at every snapshot time. An 8th-order step that straddles a kink loses
+its order: the error estimate jumps, the step is rejected and retried
+shorter. `orbit` therefore never steps across a snapshot time. A step that
+would cross one is shortened to end exactly on it, and the next step starts
+there. A step cut short this way says nothing about the step size the accuracy
+allows, so the step-size controller then keeps its earlier, longer prediction
+(the one place where the controller departs from Agama's).
+
+For `interp_linear=False` the nearest snapshot changes half-way between
+snapshot times and the force *jumps* there. Steps end on those times too; all
+stages of a step use the snapshot of the stretch the step lies in, and the
+first stage after a jump is evaluated again rather than reused from the step
+before. The orbit then converges to the piecewise orbit (static stretches
+integrated one after another) as `accuracy` is tightened: 2e-6, 9e-9 and
+2e-11 kpc at `accuracy` = 1e-8, 1e-10 and 1e-12 in a 5-snapshot test, with
+about 25 % fewer force evaluations than stepping across the jumps.
+
+Nothing is skipped and the orbit does not jump: it is one continuous solution
+of the same equations of motion, with different step boundaries. The result
+changes within the integration error, and moves towards the converged orbit.
+In a 5-snapshot Multipole series at `accuracy=1e-8` the error against a
+converged reference is 7e-7 kpc with snapshot stepping and 2.4e-5 kpc without
+(Agama, which steps across: 2.8e-5 kpc). The number of force evaluations
+stays about the same or drops: by 10-18 % in that case, and by more than half
+for `'dop853'` in the 301-snapshot potential under [Performance](#performance).
+
+Time tables of `center=`, `scale=`, `rotation=`, `UniformAcceleration` and
+`Spheroid` shapes are cubic splines with a continuous first derivative at
+their knots: the force has no kink there, and they need no such treatment.
+
+### Single-precision components
+
+Each component is evaluated in the `precision` it was built with; the
+integration itself is always double. Rounding noise in a float32 force limits
+the accuracy worth asking for:
+
+| float32 component | `'dprkn8'` | `'dop853'` |
+|---|---|---|
+| analytic models, Spheroid | `accuracy >= 1e-8` | `accuracy >= 1e-7` |
+| Multipole, CylSpline (mixed precision) | `accuracy >= 1e-8` | `accuracy >= 1e-8` |
+
+Below these the step-size control starts to resolve the noise: the orbits get
+no more accurate, and some of them take many times more steps (a call takes
+as long as its slowest orbit). `orbit` raises a `RuntimeWarning` in that
+case. For expansions the limit depends on the potential, because the l = 0
+(m = 0) term stays in double: the values above are for a strongly triaxial
+halo, and a nearly spherical one tolerates about two decades more.
+
+### Orbits that do not finish
+
+An orbit that reaches `maxNumSteps`, or whose step size collapses (a
+non-finite initial condition, for instance), is reported by a
+`RuntimeWarning`. With `trajsize=1` its row of `times` is where it stopped;
+otherwise the samples it did not reach, and their times, are NaN.
+
+### Performance
+
+Measured on an RTX 3080 Laptop GPU against `agama.orbit` on 16 CPU threads,
+`accuracy=1e-8`, final state only. Each side uses its own default method
+unless noted.
+
+Static NFW + MiyamotoNagai, 3 time units (kpc / km/s), float64, `'dprkn8'`
+on both sides:
+
+| Orbits | `agama.orbit` | `orbit` | Ratio |
+|---|---|---|---|
+| 100 | 9 ms | 98 ms | 0.1x |
+| 1 000 | 39 ms | 145 ms | 0.3x |
+| 10 000 | 420 ms | 325 ms | 1.3x |
+| 100 000 | 4.56 s | 1.18 s | 3.9x |
+
+With `precision='float32'` components the last two rows are 188 ms and
+0.69 s (2.8x and 7.0x).
+
+One stream in a FIRE m12i host: 10 000 particles released over 5.1 time
+units, each from its own time; evolving Multipole halo and CylSpline bar
+(301 snapshots), UniformAcceleration, 10 moving NFW subhalos with
+time-dependent mass and radius, and a moving Plummer progenitor:
+
+| | Time | Force evaluations per orbit | Median error vs converged orbit |
+|---|---|---|---|
+| `agama.orbit` (`'dop853'`) | 48.5 s | | 9.0e-5 kpc |
+| `orbit`, float64, `'dprkn8'` | 2.09 s | 1791 | 7.0e-5 kpc |
+| `orbit`, float64, `'dop853'` | 3.85 s | 3611 | 6.3e-5 kpc |
+| `orbit`, float32 expansions, `'dprkn8'` | 1.17 s | 1854 | 6.5e-5 kpc |
+| `orbit`, float64, `'dop853'`, steps allowed across snapshot times | 8.69 s | 8658 | 9.4e-5 kpc |
+
+What sets the time:
+
+- **Few orbits.** A call costs tens of ms before the first step (building
+  and uploading the tables, the launch), and one GPU thread is far slower
+  than one CPU core. Below a few thousand orbits in a cheap potential,
+  `agama.orbit` is faster.
+- **About 10 000 orbits.** The GPU is not yet full, and the call takes as
+  long as its longest orbit does on one thread (about 70 µs per force
+  evaluation in the m12i host potential). 40 000 orbits there take twice as
+  long as 10 000, not four times: put orbits that share a potential in one
+  call.
+- **Many orbits.** Throughput is that of the force kernels: 390 million
+  force evaluations per second in the analytic case above (810 million in
+  float32).
 
 ---
 
@@ -1485,7 +1690,7 @@ as a component of a master file alongside the host.
 
 Pack particle arrays into the dictionary format expected by `fit_potential`.
 
-### `fit_potential(snap, nsnap, *, sym="n", lmax=4, rmax_sel=300.0, rmax_exp=None, file_ext="", save_dir="potential/", halo=None, kind="both", center=None, rotation=None, verbose=True, subsample_factor=1, cold_temp_log10_thresh=4.5) -> dict[str, list[str]]`
+### `fit_potential(snap, nsnap, *, sym="n", pole_l=4, rmax_sel, rmax_exp=500.0, file_ext="spline", save_dir="./", halo=None, spec_ind=None, kind="whole", center=None, rotation=None, verbose=True, subsample_factor=1.0, cold_temp_log10_thresh=4.5, gpu=False) -> dict[str, list[str]]`
 
 Fit Agama BFE potentials to a particle snapshot and save coefficient files.
 
@@ -1494,9 +1699,9 @@ snap = ah.create_snapshot_dict(pos_dark, mass_dark, pos_star, mass_star)
 paths = ah.fit_potential(
     snap,
     nsnap=90,
-    sym="n",         # 'n'=none, 'a'=axisymmetric, 's'=spherical
-    lmax=8,
-    rmax_sel=300.0,  # selection radius [kpc]
+    sym="n",         # 'n'=none, 'a'=axisymmetric, 's'=spherical, 't'=triaxial
+    pole_l=8,        # Multipole lmax and CylSpline mmax
+    rmax_sel=300.0,  # selection radius [kpc] (required)
     save_dir="potential/",
     verbose=True,
 )
@@ -1505,7 +1710,53 @@ paths = ah.fit_potential(
 ```
 
 Dark matter and hot gas are fitted with a Multipole expansion; stars and cold
-gas are fitted with a CylSpline expansion.
+gas are fitted with a CylSpline expansion. `kind` selects which: `"whole"`
+(both, the default), `"dark"` (Multipole only) or `"bar"` (CylSpline only).
+`sym` and `pole_l` also take lists, giving one fit per combination.
+
+`gpu=True` fits the Multipole expansion with `fit_multipole_gpu` (below)
+instead of Agama: same parameters, same file format and names. It requires
+CuPy. The CylSpline expansion is always fitted by Agama; with `kind="dark"`
+and `gpu=True` Agama is not needed at all.
+
+### `fit_multipole_gpu(pos, mass, *, lmax=6, mmax=None, symmetry=None, gridSizeR=25, rmin=0.0, rmax=0.0, smoothing=1.0, precision="float64", G=agama.G) -> MultipoleCoefs`
+
+`agama.Potential(type="Multipole", particles=(pos, mass), ...)` with the work
+over particles on the GPU. Same algorithm, same parameters, same defaults.
+
+```python
+mc = ah.fit_multipole_gpu(pos, mass, lmax=8, symmetry="n")   # NumPy or CuPy arrays
+pot_gpu = ah.PotentialGPU(mc)                 # evaluate on the GPU
+pot_cpu = mc.materialize_potential()          # or hand it to Agama
+open("halo.coef_mul", "w").write(mc.to_coef_string())
+```
+
+| Parameter | Meaning (as in Agama) |
+|---|---|
+| `lmax`, `mmax` | Expansion orders; `mmax` defaults to `lmax`. |
+| `symmetry` | `"s"`, `"a"`, `"t"`, `"b"`, `"r"`, `"n"` (first letter of the name) or a numeric code 0-63. Required when `lmax > 0`. |
+| `gridSizeR`, `rmin`, `rmax` | Radial grid; `0` lets the grid be chosen from the particles. |
+| `smoothing` | Smoothing of the l > 0 terms. |
+| `precision` | `"float64"` (default) or `"float32"`: arithmetic of the l > 0 sums over particles. Single precision changes the l > 0 coefficients by ~1e-9 of the l = 0 term, leaves l = 0 unchanged, and is 2-4x faster on the sums for 1e6 particles and more on consumer GPUs. |
+| `G` | Gravitational constant; `1` for dimensionless N-body units. |
+
+Particles of zero mass are ignored; a massive particle at `r = 0`, a negative
+mass, or a non-finite position of a massive particle is an error.
+
+**Agreement with Agama** on the same particles is ~1e-9 of the l = 0 term (the
+sampling noise of the fit itself is of order `N**-0.5`). The l = 0 term picks
+its smoothing by a cross-validation search over a score that is flat near its
+optimum to ~1e-10, which is the noise of Agama's own solver, so the two
+searches can stop slightly apart: up to ~1e-5 in the coefficients for
+ordinary inputs, ~1e-3 when the radial grid has nodes that no particle reaches
+and Agama's solver fails to converge at some of the trial values. With the
+smoothing parameter fixed to Agama's the two agree to ~1e-11.
+
+**Speed** (RTX 3080 Laptop, input in NumPy arrays, best of 9; Agama on the
+CPU): 4e6 particles take 28 ms at `lmax=0` (Agama 377 ms), 73 ms at `lmax=8`
+without symmetry (Agama 2.1 s; 47 ms with `precision="float32"`); 1e4
+particles take 5-7 ms (Agama 6-17 ms), most of it the search for the
+smoothing parameter on the CPU.
 
 ---
 

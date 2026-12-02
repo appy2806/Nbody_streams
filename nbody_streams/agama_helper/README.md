@@ -23,7 +23,7 @@ The CUDA module is compiled once at first import via `cp.RawModule` + nvcc.
 Quintic C2 splines with Agama log-scaling (replicates `MultipoleInterp1d` from Agama's `potential_multipole.cpp`). Requires coefficient files with dPhi/dr data.
 
 - lmax up to 32. PREFACT[33] ,  COEF[33]  in kernel; Python raises if exceeded.
-- Inner power-law extrapolation + outer Keplerian extrapolation (all four kernels)
+- Beyond the grid every harmonic continues as a power law, inside the first node and outside the last (Agama's `PowerLawMultipole`; all four kernels)
 - Non-uniform radial grid: auto-resampled to log-uniform via `CubicHermiteSpline` when max spacing error > 0.1%
 
 ### CylSpl BFE - `CylSplinePotentialGPU`
@@ -259,17 +259,62 @@ Units follow Agama convention: mass = Msol, length = kpc, velocity = km/s.
 
 ---
 
+## Orbit integration — `orbit`
+
+`orbit(potential, ic, time, ...)` is the GPU counterpart of `agama.orbit` for
+`PotentialGPU` objects (also exported as `nbody_streams.orbit`). Each orbit
+runs on its own GPU thread with its own start time, duration and adaptive
+steps; the potential is evaluated inside the kernel by the same device code as
+`.force()`.
+
+```python
+import nbody_streams as nbs
+pot = nbs.agama_helper.PotentialGPU(type='NFW', mass=1e12, scaleRadius=20) \
+    + nbs.agama_helper.PotentialGPU(type='MiyamotoNagai', mass=5e10, scaleRadius=3, scaleHeight=0.3)
+
+times, traj = nbs.orbit(pot, ic, time=3.0, trajsize=200)          # (N, 200), (N, 200, 6)
+_, xv = nbs.orbit(pot, ic, time=t_end - t_release, timestart=t_release)   # one start time per orbit
+```
+
+- `method='dprkn8'` (default) or `'dop853'`: ports of Agama's steppers, so
+  `accuracy` means what it means in `agama.orbit`.
+- `Omega=` (rotating frame) and `trajsize=n` as in Agama; `trajsize=1`
+  (default) returns the final state.
+- In an `Evolving` potential no step is taken across a snapshot time, where
+  the force has a kink in time. Same orbit, fewer rejected steps, smaller error.
+- `precision='float32'` components limit the accuracy worth asking for; below
+  the limit `orbit` warns.
+
+Arguments, accuracy and timings: [docs/agama_helper.md](../../docs/agama_helper.md#orbit-integration-orbit).
+
+---
+
 ## Accuracy
 
 | Component | phi rel err | force rel err |
 |-----------|-------------|---------------|
-| Multipole l=0 (monopole) | ~1e-12 | ~1e-12 |
-| Multipole l>0 harmonics | ~1e-7 | ~1e-5 |
+| Multipole, lmax ≤ 2 (on, inside and beyond the grid) | ~1e-12 | ~1e-10 |
+| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-12 |
+| Multipole, lmax > 2, on the grid | 1e-9 to 1e-6 | ~1e-5 |
 | Disk composite (DiskAnsatz + Multipole) | ~5e-5 | ~3e-3 |
 | Analytic (NFW, Hernquist, etc.) | ~1e-12 | ~1e-12 |
 | `SpheroidPotentialGPU` (32 nodes, r <= 40 r_s) | ~1e-12 | ~1e-14 (integer slopes) to ~3e-9 |
 
-l>0 errors are a numerical floor from log-scaling derivative cancellation — both GPU and Agama CPU hit the same floor. BFE fitting error for N-body data is typically >1%, so this is not a practical issue.
+For lmax > 2 Agama does not sum the harmonics on the grid: it interpolates Σ_l Φ_lm(r) P_lm(θ) in (ln r, θ) with 2-D splines (`MultipoleInterp2d`). The GPU sums the harmonics (Agama's `MultipoleInterp1d`, which Agama itself uses for lmax ≤ 2), so there the two are different interpolants of the same coefficients; at the radial nodes the GPU equals the plain harmonic sum to 1e-13. Details: [docs/agama_helper.md](../../docs/agama_helper.md#accuracy-vs-agama-cpu).
+
+---
+
+## Fitting a Multipole on the GPU - `fit_multipole_gpu`
+
+`agama.Potential(type="Multipole", particles=(pos, mass), ...)` with the sums over particles on the GPU; same algorithm, parameters and defaults (`lmax`, `mmax`, `symmetry`, `gridSizeR`, `rmin`, `rmax`, `smoothing`), returned as a `MultipoleCoefs`.
+
+```python
+mc  = ah.fit_multipole_gpu(pos, mass, lmax=8, symmetry="n")   # NumPy or CuPy input
+pot = ah.PotentialGPU(mc)                                     # or mc.materialize_potential()
+ah.fit_potential(snap, nsnap=90, rmax_sel=300.0, gpu=True)    # the same fit inside fit_potential
+```
+
+Agrees with Agama on the same particles to ~1e-9 of the l = 0 term (sampling noise is ~`N**-0.5`); 4e6 particles at `lmax=8` take 73 ms against 2.1 s (RTX 3080 Laptop), 47 ms with `precision="float32"`. Details in `docs/agama_helper.md`.
 
 ---
 
@@ -310,11 +355,15 @@ agama_helper/
   _potential.py                     <- main wrapper: PotentialGPU factory + GPU classes
   _*.cu                             <- CUDA kernels for multipole and cylspl (potential, force, density, hessian)
   _analytic_potentials.py           <- analytic GPU potentials
+  _spheroid.py                      <- Spheroid with time-dependent axis ratios / normalisation
+  _orbit.py, _orbit_kernel.cu       <- orbit(): GPU orbit integration in a PotentialGPU (ports of Agama's DPRKN8 / DOP853)
   _load.py                          <- load_agama_potential / load_agama_evolving_potential (cpu + gpu= flag)
   _coefs.py                         <- MultipoleCoefs / CylSplineCoefs (optional time axis), readers, stack_coefs
   _io.py                            <- HDF5 archive I/O, temp-file helpers, source resolution
   _cupy.py                          <- optional-CuPy shim: real cupy, or a stub that raises on GPU use
   _fit.py                           <- BFE fitting from an N-body snapshot
+  _fit_multipole.py                 <- fit_multipole_gpu: Agama's Multipole fit from particles, sums on the GPU
+  _multipole_fit_kernel.cu          <- its CUDA kernel (basis-function and spherical-harmonic sums)
   _fire.py                          <- FIRE-specific loaders, Evolving .ini generation, comoving-host centre acceleration
   tests/
     test_phase1_multipole.py        <- MultipolePotentialGPU correctness + benchmarks vs Agama CPU
@@ -324,6 +373,8 @@ agama_helper/
     test_cylspl_sections.py         <- section-aware CylSpline parsing (#Phi / #dPhi/dR / #dPhi/dz)
     test_series.py                  <- coefficient time axis: stacking, round-trips, validation
     test_comoving_host.py           <- FIRE rotation, centre splines, centre-acceleration table (CPU == GPU == .ini)
+    test_orbit.py                   <- orbit(): kernel potential == .force(), steps == Agama's, accuracy, Evolving, rotating frame
+    test_fit_multipole.py           <- fit_multipole_gpu against Agama's fit of the same particles
   tech_err.md                       <- architecture decisions and precision notes
 ```
 
