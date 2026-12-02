@@ -616,7 +616,7 @@ def orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
         stationary.  ``ic`` and the output are in that frame (positions and
         inertial velocities along the rotating axes, as in Agama).
     method : {'dprkn8', 'dop853'}, default 'dprkn8'
-        ``'dprkn8'``: 8th-order Runge-Kutta-Nystrom, 9 force evaluations per
+        ``'dprkn8'``: 8th-order Runge-Kutta-Nystrom, 8 force evaluations per
         step.  ``'dop853'``: 8th-order Runge-Kutta, 12 per step.  Both are
         ports of Agama's steppers.  Note Agama's own default is ``'dop853'``.
     maxNumSteps : int, default 1e8

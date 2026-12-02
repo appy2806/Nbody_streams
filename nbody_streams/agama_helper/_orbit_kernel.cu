@@ -909,7 +909,6 @@ struct OrbDPRKN8 {
         const double c5  = 7.0 / 10;
         const double c6  = 9.0 / 10;
         const double c7  = 1.0;
-        const double c8  = 1.0;
         const double a21 = 1.0 / 800;
         const double a31 = 1.0 / 600;
         const double a32 = 1.0 / 300;
@@ -938,12 +937,6 @@ struct OrbDPRKN8 {
         const double a85 = 13335.0 / 28544;
         const double a86 =-705.0  / 14272;
         const double a87 = 1645.0 / 57088;
-        const double a91 = 223.0  / 7938;
-        const double a93 = 1175.0 / 8064;
-        const double a94 = 925.0  / 6048;
-        const double a95 = 41.0   / 448;
-        const double a96 = 925.0  / 14112;
-        const double a97 = 1175.0 / 72576;
         const double b1  = 223.0  / 7938;
         const double b3  = 1175.0 / 8064;
         const double b4  = 925.0  / 6048;
@@ -971,7 +964,7 @@ struct OrbDPRKN8 {
         const double bptilde7 = 5875.0 / 36288 - 1610737.0  / 40207104;
         const double bptilde8 = 223.0  / 7938  + 4251941.0  / 54970650;
         const double bptilde9 = -3.0   /  20;
-        double xt[6], k2[3], k3[3], k4[3], k5[3], k6[3], k7[3], k8[3], k9[3],
+        double xt[6], k2[3], k3[3], k4[3], k5[3], k6[3], k7[3], k8[3],
                xn[6], kn[3];
         double* vn = xn + 3;
         if (h == 0 || !orb_finite(h)) return -1;
@@ -1001,16 +994,21 @@ struct OrbDPRKN8 {
                 (a81 * k1[i] + a82 * k2[i] + a83 * k3[i] + a84 * k4[i] + a85 * k5[i] +
                  a86 * k6[i] + a87 * k7[i]));
             orb_acc(S, t + c7*timeStep, xt, k8, NULL);
-            for (int i = 0; i < 3; ++i) xt[i] = x[i] + timeStep * (c8 * v[i] + timeStep *
-                (a91 * k1[i] + a93 * k3[i] + a94 * k4[i] + a95 * k5[i] + a96 * k6[i] +
-                 a97 * k7[i]));
-            orb_acc(S, t + c8*timeStep, xt, k9, NULL);
 
+            // The 9th stage of the tableau has c8 = 1 and a9j = bj: it is the
+            // force kn at the end of the step (Agama evaluates both), so it is
+            // not evaluated on its own.
+            //
+            // __dmul_rn: the product b1 k1 = bp1 k1 rounded by itself, not
+            // fused into the sums.  That is what the compiler made of it
+            // while the stage was evaluated on its own, and it keeps the
+            // steps the same to the last bit.
             for (int i = 0; i < 3; ++i) {
                 xn[i] = x[i] + timeStep * (v[i] + timeStep *
-                    (b1 * k1[i] + b3 * k3[i] + b4 * k4[i] + b5 * k5[i] + b6 * k6[i] + b7 * k7[i]));
+                    (__dmul_rn(b1, k1[i]) + b3 * k3[i] + b4 * k4[i] + b5 * k5[i] + b6 * k6[i] +
+                     b7 * k7[i]));
                 vn[i] = v[i] + timeStep *
-                    (bp1 * k1[i] + bp3 * k3[i] + bp4 * k4[i] + bp5 * k5[i] + bp6 * k6[i] +
+                    (__dmul_rn(bp1, k1[i]) + bp3 * k3[i] + bp4 * k4[i] + bp5 * k5[i] + bp6 * k6[i] +
                      bp7 * k7[i] + bp8 * k8[i]);
             }
 
@@ -1036,7 +1034,7 @@ struct OrbDPRKN8 {
                 if (denom != 0) {
                     const double vtilde = timeStep * (
                         bptilde1 * k1[i] + bptilde3 * k3[i] + bptilde4 * k4[i] + bptilde5 * k5[i] +
-                        bptilde6 * k6[i] + bptilde7 * k7[i] + bptilde8 * k8[i] + bptilde9 * k9[i]);
+                        bptilde6 * k6[i] + bptilde7 * k7[i] + bptilde8 * k8[i] + bptilde9 * kn[i]);
                     err += (vtilde / denom) * (vtilde / denom);
                 }
             }
