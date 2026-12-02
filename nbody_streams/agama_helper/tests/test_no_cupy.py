@@ -174,6 +174,43 @@ def test_gpu_paths_raise_clear_import_error_without_cupy():
     assert "OK" in out
 
 
+def test_multipole_fit_raises_clear_import_error_without_cupy():
+    """``fit_multipole_gpu`` is exported and importable, and says what it needs."""
+    out = _check(
+        """
+        import tempfile
+        import numpy as np
+        from nbody_streams import agama_helper as ah
+        from nbody_streams.agama_helper import _fit_multipole as F
+
+        def expect(label, fn):
+            try:
+                fn()
+            except ImportError as exc:
+                msg = str(exc)
+                assert "cupy" in msg.lower(), msg
+                assert "nbody_streams[cuda]" in msg, msg
+            else:
+                raise AssertionError(f"{label} did not raise ImportError")
+
+        rng = np.random.default_rng(0)
+        pos, mass = rng.normal(size=(1000, 3)), np.ones(1000)
+        expect("fit_multipole_gpu", lambda: ah.fit_multipole_gpu(pos, mass, lmax=0))
+        snap = ah.create_snapshot_dict(pos, mass)
+        with tempfile.TemporaryDirectory() as d:
+            expect("fit_potential(gpu=True)",
+                   lambda: ah.fit_potential(snap, nsnap=0, rmax_sel=10.0, save_dir=d,
+                                            kind="dark", gpu=True, verbose=False))
+
+        # the CPU side of the fit needs no GPU
+        assert F._harmonic_terms(2, 2, F._parse_symmetry("t")) == ((0, 0), (2, 0), (2, 2))
+        assert F._agama_mass_unit(1.0) == 1.0
+        print("OK")
+        """
+    )
+    assert "OK" in out
+
+
 def test_cupy_flag_matches_reality():
     """With the real environment, ``CUPY_AVAILABLE`` tracks the import."""
     from nbody_streams import agama_helper as ah

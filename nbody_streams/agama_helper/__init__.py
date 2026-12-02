@@ -9,8 +9,9 @@ available.  Time is therefore in kpc / (km/s) ~ 0.978 Gyr.
 
 Optional dependencies
 ---------------------
-Everything here except the ``*PotentialGPU`` classes is pure NumPy/h5py, so the
-subpackage imports and works fine without CuPy or a GPU.  ``CUPY_AVAILABLE``
+Everything here except the ``*PotentialGPU`` classes and ``fit_multipole_gpu``
+is pure NumPy/h5py, so the subpackage imports and works fine without CuPy or a
+GPU.  ``CUPY_AVAILABLE``
 reports whether the GPU paths are usable; touching them without CuPy raises an
 ImportError pointing at ``pip install 'nbody_streams[cuda]'``.
 
@@ -30,6 +31,7 @@ Quick start
 >>> # --- Fit and save coefficient files ---
 >>> snap = ah.create_snapshot_dict(pos_dark, mass_dark, pos_star, mass_star)
 >>> ah.fit_potential(snap, nsnap=90, rmax_sel=300.0, save_dir="potential/")
+>>> mc = ah.fit_multipole_gpu(pos_dark, mass_dark, lmax=4, symmetry="n")   # same fit, on the GPU
 >>>
 >>> # --- Pack text files into HDF5 ---
 >>> ah.write_snapshot_coefs_to_h5(
@@ -84,6 +86,7 @@ except ImportError:
     pass
 
 from ._fit import create_snapshot_dict, fit_potential
+from ._fit_multipole import fit_multipole_gpu
 from ._io import (
     write_coef_to_h5,
     write_snapshot_coefs_to_h5,
@@ -130,6 +133,7 @@ __all__ = [
     # snapshot dict + fitting
     "create_snapshot_dict",
     "fit_potential",
+    "fit_multipole_gpu",    # Agama's Multipole fit from particles, on the GPU
     # HDF5 write
     "write_coef_to_h5",
     "write_snapshot_coefs_to_h5",

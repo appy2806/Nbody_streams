@@ -148,6 +148,7 @@ def fit_potential(
     verbose: bool = True,
     subsample_factor: float = 1.0,
     cold_temp_log10_thresh: float = 4.5,
+    gpu: bool = False,
 ) -> dict[str, list[str]]:
     """
     Fit Agama Multipole and CylSpline potentials from a multi-species snapshot.
@@ -214,6 +215,14 @@ def fit_potential(
     cold_temp_log10_thresh : float, optional
         log₁₀(T/K) threshold separating cold (→ CylSpline) from hot
         (→ Multipole) gas, by default 4.5.
+    gpu : bool, optional
+        Fit the Multipole expansion on the GPU with
+        :func:`~nbody_streams.agama_helper.fit_multipole_gpu` instead of
+        Agama, by default ``False``.  Same algorithm and parameters; the
+        coefficient file has the same format and agrees with Agama's far
+        below the sampling noise of the fit.  Requires CuPy.  The CylSpline
+        expansion is always fitted by Agama; with ``kind='dark'`` and
+        ``gpu=True`` Agama is not needed at all.
 
     Returns
     -------
@@ -221,8 +230,13 @@ def fit_potential(
         ``{"multipole": [path, ...], "cylspline": [path, ...]}`` listing files
         written for each expansion type.
     """
-    _require_agama()
-    import agama
+    if not (gpu and kind == "dark"):
+        _require_agama()
+        import agama
+    if gpu:
+        from ._fit_multipole import fit_multipole_gpu
+        from ._cupy import require_cupy
+        require_cupy("fit_potential(gpu=True)")
 
     if rmax_sel <= 0:
         raise ValueError("rmax_sel must be > 0.")
@@ -373,18 +387,23 @@ def fit_potential(
                 print(f"Fitting sym='{s}' ({sym_label}), order={l}, rmax_exp={rmax_exp} kpc")
 
             if kind in ("whole", "dark") and pos_mul.size > 0:
-                p_dark = agama.Potential(
-                    type="Multipole",
-                    particles=(pos_mul, m_mul),
-                    lmax=l, symmetry=s,
-                    rmin=0.1, rmax=rmax_exp,
-                )
                 fname = f"{nsnap_str}.dark.{sym_label}_{l}"
                 if halo:
                     fname += f".{halo}"
                 fname += f".coef_mul_{file_ext}"
                 path = str(save_dir_path / fname)
-                p_dark.export(path)
+                if gpu:
+                    coefs = fit_multipole_gpu(
+                        pos_mul, m_mul, lmax=l, symmetry=s, rmin=0.1, rmax=rmax_exp)
+                    Path(path).write_text(coefs.to_coef_string())
+                else:
+                    p_dark = agama.Potential(
+                        type="Multipole",
+                        particles=(pos_mul, m_mul),
+                        lmax=l, symmetry=s,
+                        rmin=0.1, rmax=rmax_exp,
+                    )
+                    p_dark.export(path)
                 output_files["multipole"].append(path)
                 if verbose:
                     print(f"  Saved multipole → {path}")
