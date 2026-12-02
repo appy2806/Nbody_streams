@@ -9,13 +9,11 @@ GPU-accelerated Agama multipole BFE potential evaluation.
 ## Numerical precision
 
 Comparing GPU to Agama CPU at the same points:
-- **l=0 monopole**: ~1e-11 to 1e-13 relative error (machine precision)
-- **l>0 harmonics**: ~1e-7 to 1e-9 for potential; ~1e-5 to 1e-6 for force
+- **lmax <= 2** (Agama sums the harmonics too, `MultipoleInterp1d`): potential ~1e-12, force ~1e-10, on the grid, inside the first node and beyond the last.
+- **lmax > 2, on the grid**: potential 1e-9 to 1e-6, force ~1e-5 (2e-4 in the first radial segment of the m12i halo). Agama interpolates `sum_l Phi_lm(r) P_lm(theta)` in (ln r, theta) with 2-D quintic splines there (`MultipoleInterp2d`); the GPU sums the harmonics. At the radial nodes the GPU equals the plain harmonic sum to 1e-13 and Agama differs from it by 1e-7 to 5e-7 (force).
+- **lmax > 2, beyond the grid**: force ~1e-12 (both are `PowerLawMultipole`).
 
-This is not a GPU bug. Both GPU and Agama CPU hit the same floor from log-scaling derivative cancellation:  
-`l>0` coefficient stored as ratio `C_lm/C_00`; derivative involves cancellation `dC_lm - ratio*dC_00` that loses ~4-7 digits when both terms track each other.
-
-Force errors are ~100× larger than potential errors (derivative amplification). The BFE fitting error for N-body data is typically >1%, so this precision floor has no practical impact.
+An earlier version of this note put the l>0 difference down to cancellation in the log-scaled derivative. That was wrong: see the list of fixed defects under "Accuracy" in docs/agama_helper.md (asymptote fit, harmonics dropped beyond the grid, the constant 2 sqrt(2 pi)).
 
 **Hessian**: self-consistent with GPU's own force to ~1e-8 (FD truncation limited).
 
@@ -32,10 +30,12 @@ Force errors are ~100× larger than potential errors (derivative amplification).
 - **lm sort order**: lm pairs sorted by `(|m|, l, cos-before-sin)` in Python before upload. Kernels assume this order for the on-the-fly recurrence.
 - **d2Plm** (hessian kernel): computed from Legendre ODE: `d²P/dθ² = -cot(θ)·dP/dθ - [l(l+1) - m²/sin²(θ)]·P`. Near-pole guard: `sin_theta < 1e-10 → d2Plm = 0`.
 
-### Outer extrapolation
-Beyond r_max: `Phi(r) = W*(r/r_max)^(-1) + U*(r/r_max)^s` — Keplerian + subleading.  
-`outer_s, outer_U, outer_W` computed from last two grid points in `_build_multipole_data`.  
-Density kernel returns 0 beyond r_max.
+### Beyond the grid
+Inside the first node and outside the last, every harmonic continues as  
+`Phi_lm(r) = U (r/r0)^s + W (r/r0)^v` (`+ Q (r/r0)^2` for l=0 inside), `v = l` inside, `v = -l-1` outside, `r0` the edge node:  
+Agama's `PowerLawMultipole`.  `_asymptotes()` in `_potential.py` fits `(s, U, W)` per harmonic (and `Q`) from the two nodes next to each edge, as `computeExtrapolationCoefs` does; the kernels read them from the `asym` array (`multipole_asym_term`).  
+The same fit gives `invPhi0 = 1/Phi(0)`, the constant of the l=0 log-scaling.  
+In the force/potential kernels the power-law case is a separate, not inlined instance (`multipole_eval_beyond`) so the spline loop is unchanged by it.
 
 ### Non-uniform grid resampling
 Only triggered when max log-r spacing error > 0.1%. FIRE files skip this path.  

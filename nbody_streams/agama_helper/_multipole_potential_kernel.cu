@@ -85,7 +85,7 @@ __constant__ double COEF[33] = {
 
 // 2*sqrt(pi) and 2*sqrt(2*pi)
 #define MUL0  3.5449077018110318
-#define MUL1  5.0132565706694072
+#define MUL1  5.0132565492620005
 
 // ---------------------------------------------------------------------------
 //  quintic_eval --- evaluate a degree-5 polynomial and its 1st/2nd derivatives.
@@ -152,6 +152,61 @@ quintic_eval_t(const F* __restrict__ poly, int c, int k, int n_intervals, F s,
 
 
 // ---------------------------------------------------------------------------
+//  Beyond the radial grid: Agama's PowerLawMultipole.
+//
+//  Inside the first node and outside the last one every harmonic continues as
+//      Phi_lm(r) = U (r/r0)^s + W (r/r0)^v    (+ Q (r/r0)^2 for l = 0, inside)
+//  with r0 the edge node and v = l inside, v = -l-1 outside: W (r/r0)^v is
+//  the solution of Laplace's equation that stays regular there, and the U
+//  (and Q) terms carry the density.  s, U, W, Q come from the coefficients at
+//  the two nodes next to the edge (_asymptotes in _potential.py).  If s == v
+//  the first term is U (r/r0)^s ln(r/r0).
+//
+//  asym = [Q,  (s, U, W) of every term inside,  (s, U, W) of every term outside]
+//  in the order of the coefficient table.  Returns C = Phi_lm and its first
+//  two derivatives in ln r at dlr = ln(r/r0).  with_w = 0 leaves out the W
+//  term, whose Laplacian is zero (for the density).
+//
+//  As in Agama, the power laws take over a relative distance cbrt(DBL_EPSILON)
+//  inside the grid, and more than 8 decades in radius beyond it only the
+//  l = 0 term is kept.
+// ---------------------------------------------------------------------------
+#define MULT_EDGE_IN  6.055436118203045e-06     // ln(1 + cbrt(DBL_EPSILON))
+#define MULT_EDGE_OUT 6.0554727867316705e-06     // -ln(1 - cbrt(DBL_EPSILON))
+#define MULT_FAR      18.420680743952367        // ln(1e8)
+
+__device__ __noinline__ void
+multipole_asym_term(const double* __restrict__ asym, int n_lm, int c, int l,
+                    int outer, double dlr, int with_w,
+                    double* C, double* dC, double* d2C)
+{
+    const double* a = asym + 1 + 3 * (outer ? n_lm + c : c);
+    const double s = a[0], u = a[1], w = with_w ? a[2] : 0.0;
+    const double v = outer ? -(double)(l + 1) : (double)l;
+    const double rv  = (v != 0.0) ? exp(dlr * v) : 1.0;
+    const double rs  = (s != v) ? ((s != 0.0) ? exp(dlr * s) : 1.0) : rv;
+    const double urs = u * rs * ((s != v || u == 0.0) ? 1.0 : dlr);
+    const double wrv = w * rv;
+    const double qr2 = (c == 0 && !outer) ? asym[0] * exp(2.0 * dlr) : 0.0;
+    *C   = urs + wrv + qr2;
+    *dC  = urs * s + wrv * v + ((s != v) ? 0.0 : u * rs) + 2.0 * qr2;
+    *d2C = urs * s * s + wrv * v * v + ((s != v) ? 0.0 : 2.0 * s * u * rs) + 4.0 * qr2;
+}
+
+// Where a point is relative to the grid (-1 inside the first node, +1 outside
+// the last, 0 on the grid) and its distance in ln r from that edge.
+__device__ __forceinline__ int
+multipole_region(double logr, double logr_min, double dlogr, int n_intervals, double* dlr)
+{
+    const double logr_max = logr_min + n_intervals * dlogr;
+    if (logr < logr_min + MULT_EDGE_IN)  { *dlr = logr - logr_min; return -1; }
+    if (logr > logr_max - MULT_EDGE_OUT) { *dlr = logr - logr_max; return  1; }
+    *dlr = 0.0;
+    return 0;
+}
+
+
+// ---------------------------------------------------------------------------
 //  multipole_eval_device<DO_GRAD, F>
 //  One thread per particle: potential + (optionally) force.
 //  Handles quintic splines and Agama log-scaling.
@@ -172,25 +227,43 @@ quintic_eval_t(const F* __restrict__ poly, int c, int k, int n_intervals, F s,
 //
 //  Reads the C-contiguous float64 (N,3) positions and writes the force
 //  -grad(Phi) directly.
+//
+//  Points beyond the grid.  multipole_eval_impl<DO_GRAD, F, BEYOND> is the one
+//  body of both cases.  BEYOND = false is the spline evaluation; a point that
+//  turns out to lie beyond the grid is handed, before any of the sums, to
+//  multipole_eval_beyond: a separate (not inlined) all-double instance with
+//  BEYOND = true, where every harmonic is a power law.  The choice is a
+//  template constant, so the spline loop carries no trace of the other case.
 // ---------------------------------------------------------------------------
 
-template<bool DO_GRAD, typename F>
-__device__ void
-multipole_eval_device(
-    int tid,
-    const double* __restrict__ pos,
-    const double* __restrict__ poly,
-    const F* __restrict__ polyF,
+#define MULT_IMPL_PARAMS                                                        \
+    int tid,                                                                    \
+    const double* __restrict__ pos,                                             \
+    const double* __restrict__ poly,                                            \
+    const F* __restrict__ polyF,                                                \
+    double logr_min, double dlogr, double inv_dlogr,                            \
+    int n_intervals, int n_lm, int lmax,                                        \
+    const int* __restrict__ lm_l,                                               \
+    const int* __restrict__ lm_m,                                               \
+    int log_scaling, double invPhi0,                                            \
+    const double* __restrict__ asym,                                            \
+    double* __restrict__ phi_out,                                               \
+    double* __restrict__ force_out,                                             \
+    int N
+
+template<bool DO_GRAD>
+__device__ __noinline__ void
+multipole_eval_beyond(
+    int tid, const double* __restrict__ pos, const double* __restrict__ poly,
     double logr_min, double dlogr, double inv_dlogr,
     int n_intervals, int n_lm, int lmax,
-    const int* __restrict__ lm_l,
-    const int* __restrict__ lm_m,
-    int log_scaling, double invPhi0,
-    double inner_s, double inner_U, double inner_W,
-    double outer_s, double outer_U, double outer_W,
-    double* __restrict__ phi_out,
-    double* __restrict__ force_out,
-    int N)
+    const int* __restrict__ lm_l, const int* __restrict__ lm_m,
+    const double* __restrict__ asym,
+    double* __restrict__ phi_out, double* __restrict__ force_out, int N);
+
+template<bool DO_GRAD, typename F, bool BEYOND>
+__device__ __forceinline__ void
+multipole_eval_impl(MULT_IMPL_PARAMS)
 {
     if (tid >= N) return;
 
@@ -201,70 +274,59 @@ multipole_eval_device(
 
     if (r < 1.0e-300) {
         // At exact origin: Phi = W (finite), force = 0
-        phi_out[tid] = MUL0 * inner_W * PREFACT[0];
+        phi_out[tid] = MUL0 * asym[3] * PREFACT[0];
         if (DO_GRAD) { force_out[3*tid]=0.; force_out[3*tid+1]=0.; force_out[3*tid+2]=0.; }
         return;
     }
 
     double logr = log(r);
 
-    // Inner extrapolation: for r < r_min, use power-law model
-    // Phi_0(r) = U * (r/r0)^s + W; higher harmonics scale as (r/r0)^l
-    if (logr < logr_min) {
-        double dlr = logr - logr_min;  // negative
-        double r_ratio_s = (inner_s != 0.0) ? exp(inner_s * dlr) : 1.0;
-        double Phi0 = inner_U * r_ratio_s + inner_W;
-        phi_out[tid] = MUL0 * Phi0 * PREFACT[0];  // l=0 only (higher l vanish as r^l -> 0)
-        if (DO_GRAD) {
-            // dPhi/d(logr) = U * s * (r/r0)^s;  force = -dPhi/dlogr * (x/r^2)
-            double g = -MUL0 * inner_U * inner_s * r_ratio_s * PREFACT[0] / r2;
-            force_out[3*tid+0] = g * px;
-            force_out[3*tid+1] = g * py;
-            force_out[3*tid+2] = g * pz;
+    // On the grid the harmonics are splines; beyond it, power laws (reg != 0),
+    // which are not log-scaled.
+    double dlr_edge;
+    const int reg = multipole_region(logr, logr_min, dlogr, n_intervals, &dlr_edge);
+    const int n_lm_tab = n_lm;
+    int k = 0;
+    double s = 0.0;
+    if (!BEYOND) {
+        if (reg != 0) {
+            multipole_eval_beyond<DO_GRAD>(tid, pos, poly, logr_min, dlogr, inv_dlogr,
+                                           n_intervals, n_lm, lmax, lm_l, lm_m, asym,
+                                           phi_out, force_out, N);
+            return;
         }
-        return;
+        k = (int)((logr - logr_min) * inv_dlogr);
+        if (k < 0) k = 0;
+        if (k >= n_intervals) k = n_intervals - 1;
+        s = (logr - (logr_min + k * dlogr)) * inv_dlogr;
+        if (s < 0.0) s = 0.0; if (s > 1.0) s = 1.0;
+    } else {
+        log_scaling = 0;
+        if (fabs(dlr_edge) > MULT_FAR) n_lm = 1;
     }
-
-    int k = (int)((logr - logr_min) * inv_dlogr);
-    if (k < 0) k = 0;
-    if (k >= n_intervals) {
-        // Outer extrapolation (l=0 only): Phi(r) = W*(r/r_max)^(-1) + U*(r/r_max)^s
-        double logr_max = logr_min + n_intervals * dlogr;
-        double dlr      = logr - logr_max;   // > 0
-        double exp_neg  = exp(-dlr);
-        double exp_s    = exp(outer_s * dlr);
-        double Phi0     = outer_W * exp_neg + outer_U * exp_s;
-        phi_out[tid]    = MUL0 * Phi0 * PREFACT[0];
-        if (DO_GRAD) {
-            double dPhi0_dlr = -outer_W * exp_neg + outer_s * outer_U * exp_s;
-            double g = -MUL0 * dPhi0_dlr * PREFACT[0] / r2;
-            force_out[3*tid+0] = g * px;
-            force_out[3*tid+1] = g * py;
-            force_out[3*tid+2] = g * pz;
-        }
-        return;
-    }
-    double s = (logr - (logr_min + k * dlogr)) * inv_dlogr;
-    if (s < 0.0) s = 0.0; if (s > 1.0) s = 1.0;
 
     // -----------------------------------------------------------------------
     // c=0 (l=0, m=0), double: evaluate and apply log-scaling inverse transform
     // -----------------------------------------------------------------------
-    double C0_sc, dC0_sc_ds = 0.0;
-    quintic_eval_t<double>(poly, 0, k, n_intervals, s,
-                           &C0_sc, DO_GRAD ? &dC0_sc_ds : (double*)0);
-
-    double C0_val  = C0_sc;
-    double dC0_dlr = 0.0;
-
-    if (log_scaling) {
-        double expX   = exp(C0_sc);
-        double Phi0   = 1.0 / (invPhi0 - expX);
-        double dPhidX = Phi0 * Phi0 * expX;
-        if (DO_GRAD) dC0_dlr = dPhidX * (dC0_sc_ds * inv_dlogr);
-        C0_val = Phi0;
+    double C0_val, dC0_dlr = 0.0;
+    if (!BEYOND) {
+        double C0_sc, dC0_sc_ds = 0.0;
+        quintic_eval_t<double>(poly, 0, k, n_intervals, s,
+                               &C0_sc, DO_GRAD ? &dC0_sc_ds : (double*)0);
+        C0_val = C0_sc;
+        if (log_scaling) {
+            double expX   = exp(C0_sc);
+            double Phi0   = 1.0 / (invPhi0 - expX);
+            double dPhidX = Phi0 * Phi0 * expX;
+            if (DO_GRAD) dC0_dlr = dPhidX * (dC0_sc_ds * inv_dlogr);
+            C0_val = Phi0;
+        } else {
+            if (DO_GRAD) dC0_dlr = dC0_sc_ds * inv_dlogr;
+        }
     } else {
-        if (DO_GRAD) dC0_dlr = dC0_sc_ds * inv_dlogr;
+        double d2_unused;
+        multipole_asym_term(asym, n_lm_tab, 0, 0, reg > 0, dlr_edge, 1,
+                            &C0_val, &dC0_dlr, &d2_unused);
     }
 
     // Angles.  cos/sin(phi) straight from x/R, y/R (no atan2 + sincos);
@@ -333,8 +395,15 @@ multipole_eval_device(
         {                                                                         \
             F _Ylm  = (raw_lm) * pfact_cur;                                      \
             F _Cc, _dCc = F(0);                                                   \
-            quintic_eval_t<F>(polyF, (ci_idx), k, n_intervals, sF,               \
-                              &_Cc, DO_GRAD ? &_dCc : (F*)0);                    \
+            if (!BEYOND) {                                                        \
+                quintic_eval_t<F>(polyF, (ci_idx), k, n_intervals, sF,           \
+                                  &_Cc, DO_GRAD ? &_dCc : (F*)0);                \
+            } else {                                                              \
+                double _ac, _ad, _ad2;                                            \
+                multipole_asym_term(asym, n_lm_tab, (ci_idx), (l_val), reg > 0,  \
+                                    dlr_edge, 1, &_ac, &_ad, &_ad2);             \
+                _Cc = (F)_ac; _dCc = (F)(_ad * dlogr);                           \
+            }                                                                     \
             F _mul = (absm == 0) ? F(MUL0) : F(MUL1);                            \
             F _Tlm = ((m_val) >= 0) ? cm : sm;                                   \
             S += _mul * _Cc * _Ylm * _Tlm;                                       \
@@ -444,6 +513,33 @@ multipole_eval_device(
     }
 }
 
+// The power laws, in double whatever the precision of the spline sums.
+template<bool DO_GRAD>
+__device__ __noinline__ void
+multipole_eval_beyond(
+    int tid, const double* __restrict__ pos, const double* __restrict__ poly,
+    double logr_min, double dlogr, double inv_dlogr,
+    int n_intervals, int n_lm, int lmax,
+    const int* __restrict__ lm_l, const int* __restrict__ lm_m,
+    const double* __restrict__ asym,
+    double* __restrict__ phi_out, double* __restrict__ force_out, int N)
+{
+    multipole_eval_impl<DO_GRAD, double, true>(
+        tid, pos, poly, poly, logr_min, dlogr, inv_dlogr, n_intervals, n_lm, lmax,
+        lm_l, lm_m, 0, 0.0, asym, phi_out, force_out, N);
+}
+
+// The entry point of the kernels below and of the orbit integrator.
+template<bool DO_GRAD, typename F>
+__device__ __forceinline__ void
+multipole_eval_device(MULT_IMPL_PARAMS)
+{
+    multipole_eval_impl<DO_GRAD, F, false>(
+        tid, pos, poly, polyF, logr_min, dlogr, inv_dlogr, n_intervals, n_lm, lmax,
+        lm_l, lm_m, log_scaling, invPhi0, asym, phi_out, force_out, N);
+}
+#undef MULT_IMPL_PARAMS
+
 // ---- C-linkage __global__ wrappers ----
 // *_kernel: full double precision.  *_kernel_f32: l>0 sums in float, from
 // the float copy polyF of the coefficient table (mixed precision).
@@ -453,13 +549,12 @@ multipole_eval_device(
     int n_intervals, int n_lm, int lmax,                                        \
     const int* __restrict__ lm_l, const int* __restrict__ lm_m,                 \
     int log_scaling, double invPhi0,                                            \
-    double inner_s, double inner_U, double inner_W,                             \
-    double outer_s, double outer_U, double outer_W,                             \
+    const double* __restrict__ asym,                                            \
     double* __restrict__ phi_out, double* __restrict__ force_out,               \
     int N
 #define MULT_EVAL_ARGS                                                          \
     logr_min, dlogr, inv_dlogr, n_intervals, n_lm, lmax, lm_l, lm_m,           \
-    log_scaling, invPhi0, inner_s, inner_U, inner_W, outer_s, outer_U, outer_W, \
+    log_scaling, invPhi0, asym,                                                 \
     phi_out, force_out, N
 
 extern "C" __global__ __launch_bounds__(256,2) void
@@ -519,8 +614,7 @@ multipole_hess_kernel(
     const int* __restrict__ lm_l,
     const int* __restrict__ lm_m,
     int log_scaling, double invPhi0,
-    double inner_s, double inner_U, double inner_W,
-    double outer_s, double outer_U, double outer_W,
+    const double* __restrict__ asym,
     double* __restrict__ phi_out,
     double* __restrict__ grad_out,
     double* __restrict__ hess_out,
@@ -535,7 +629,7 @@ multipole_hess_kernel(
     double Rcyl = sqrt(px*px + py*py);
 
     if (r < 1.0e-300) {
-        phi_out[tid] = MUL0 * inner_W * PREFACT[0];
+        phi_out[tid] = MUL0 * asym[3] * PREFACT[0];
         for (int i=0;i<3;i++) grad_out[3*tid+i]=0.;
         for (int i=0;i<6;i++) hess_out[6*tid+i]=0.;
         return;
@@ -543,57 +637,23 @@ multipole_hess_kernel(
 
     double logr = log(r);
 
-    // Inner extrapolation (same as force kernel, plus Hessian from radial-only l=0)
-    if (logr < logr_min) {
-        double dlr = logr - logr_min;
-        double r_ratio_s = (inner_s != 0.0) ? exp(inner_s * dlr) : 1.0;
-        double Phi0 = inner_U * r_ratio_s + inner_W;
-        phi_out[tid] = MUL0 * Phi0 * PREFACT[0];
-        double dPhi0_dlr = inner_U * inner_s * r_ratio_s;
-        double d2Phi0_dlr2 = inner_U * inner_s * inner_s * r_ratio_s;
-        double g = MUL0 * dPhi0_dlr * PREFACT[0];
-        double inv_r2 = 1.0 / r2;
-        grad_out[3*tid+0] = g * px * inv_r2;
-        grad_out[3*tid+1] = g * py * inv_r2;
-        grad_out[3*tid+2] = g * pz * inv_r2;
-        // Hessian: d2Phi/dxi dxj = (d2Phi/dlogr^2 - dPhi/dlogr)*xi*xj/r^4
-        //                         + dPhi/dlogr * delta_ij / r^2
-        double A = MUL0 * PREFACT[0] * (d2Phi0_dlr2 - 2.0*dPhi0_dlr) * inv_r2 * inv_r2;
-        double B = MUL0 * PREFACT[0] * dPhi0_dlr * inv_r2;
-        double coords[3] = {px, py, pz};
-        int ii[6]={0,1,2,0,1,0}, jj[6]={0,1,2,1,2,2};
-        for (int p=0;p<6;p++)
-            hess_out[6*tid+p] = A*coords[ii[p]]*coords[jj[p]] + (ii[p]==jj[p] ? B : 0.0);
-        return;
+    // On the grid the harmonics are splines; beyond it, power laws (reg != 0),
+    // which are not log-scaled.
+    double dlr_edge;
+    const int reg = multipole_region(logr, logr_min, dlogr, n_intervals, &dlr_edge);
+    const int n_lm_tab = n_lm;
+    int k = 0;
+    double s = 0.0;
+    if (reg == 0) {
+        k = (int)((logr - logr_min) * inv_dlogr);
+        if (k < 0) k = 0;
+        if (k >= n_intervals) k = n_intervals - 1;
+        s = (logr - (logr_min + k * dlogr)) * inv_dlogr;
+        if (s < 0.0) s = 0.0; if (s > 1.0) s = 1.0;
+    } else {
+        log_scaling = 0;
+        if (fabs(dlr_edge) > MULT_FAR) n_lm = 1;
     }
-
-    int k = (int)((logr - logr_min) * inv_dlogr);
-    if (k < 0) k = 0;
-    if (k >= n_intervals) {
-        // Outer extrapolation (l=0 only): Phi(r) = W*(r/r_max)^(-1) + U*(r/r_max)^s
-        double logr_max  = logr_min + n_intervals * dlogr;
-        double dlr       = logr - logr_max;   // > 0
-        double exp_neg   = exp(-dlr);
-        double exp_s     = exp(outer_s * dlr);
-        double Phi0      = outer_W * exp_neg + outer_U * exp_s;
-        double dPhi0     = -outer_W * exp_neg + outer_s * outer_U * exp_s;
-        double d2Phi0    = outer_W * exp_neg + outer_s * outer_s * outer_U * exp_s;
-        phi_out[tid] = MUL0 * Phi0 * PREFACT[0];
-        double inv_r2 = 1.0 / r2;
-        double g = MUL0 * dPhi0 * PREFACT[0];
-        grad_out[3*tid+0] = g * px * inv_r2;
-        grad_out[3*tid+1] = g * py * inv_r2;
-        grad_out[3*tid+2] = g * pz * inv_r2;
-        double A = MUL0 * PREFACT[0] * (d2Phi0 - 2.0*dPhi0) * inv_r2 * inv_r2;
-        double B = MUL0 * PREFACT[0] * dPhi0 * inv_r2;
-        double coords[3] = {px, py, pz};
-        int ii[6]={0,1,2,0,1,0}, jj[6]={0,1,2,1,2,2};
-        for (int p=0;p<6;p++)
-            hess_out[6*tid+p] = A*coords[ii[p]]*coords[jj[p]] + (ii[p]==jj[p] ? B : 0.0);
-        return;
-    }
-    double s = (logr - (logr_min + k * dlogr)) * inv_dlogr;
-    if (s < 0.0) s = 0.0; if (s > 1.0) s = 1.0;
 
     double cos_theta = pz   / r;
     double sin_theta = Rcyl / r;
@@ -611,12 +671,16 @@ multipole_hess_kernel(
     // -----------------------------------------------------------------------
     // c=0: evaluate + log-scaling inverse transform (with 2nd derivatives)
     // -----------------------------------------------------------------------
-    double C0_sc, dC0_sc_ds, d2C0_sc_ds2;
-    quintic_eval(poly, 0, k, n_intervals, s, &C0_sc, &dC0_sc_ds, &d2C0_sc_ds2);
+    double C0_sc = 0.0, dC0_sc_ds = 0.0, d2C0_sc_ds2 = 0.0;
+    if (reg == 0)
+        quintic_eval(poly, 0, k, n_intervals, s, &C0_sc, &dC0_sc_ds, &d2C0_sc_ds2);
 
     double C0_val      = C0_sc;
     double dC0_dlr     = dC0_sc_ds * inv_dlogr;
     double d2C0_dlr2   = d2C0_sc_ds2 * inv_dlogr * inv_dlogr;
+    if (reg != 0)
+        multipole_asym_term(asym, n_lm_tab, 0, 0, reg > 0, dlr_edge, 1,
+                            &C0_val, &dC0_dlr, &d2C0_dlr2);
 
     if (log_scaling) {
         double expX   = exp(C0_sc);
@@ -655,10 +719,16 @@ multipole_hess_kernel(
             (-cos_theta/sin_theta * _dYlm                                            \
              - ((double)((l_val)*((l_val)+1)) - (double)(absm*absm)                  \
                 / (sin_theta*sin_theta)) * _Ylm);                                    \
-        double _Cc_sc, _dCc_sc_ds, _d2Cc_sc_ds2;                                    \
-        quintic_eval(poly,(ci_idx),k,n_intervals,s,&_Cc_sc,&_dCc_sc_ds,&_d2Cc_sc_ds2); \
-        double _dCc_dlr   = _dCc_sc_ds  * inv_dlogr;                                \
-        double _d2Cc_dlr2 = _d2Cc_sc_ds2 * inv_dlogr * inv_dlogr;                   \
+        double _Cc_sc, _dCc_dlr, _d2Cc_dlr2;                                        \
+        if (reg == 0) {                                                               \
+            double _dCc_sc_ds, _d2Cc_sc_ds2;                                         \
+            quintic_eval(poly,(ci_idx),k,n_intervals,s,&_Cc_sc,&_dCc_sc_ds,&_d2Cc_sc_ds2); \
+            _dCc_dlr   = _dCc_sc_ds  * inv_dlogr;                                    \
+            _d2Cc_dlr2 = _d2Cc_sc_ds2 * inv_dlogr * inv_dlogr;                       \
+        } else {                                                                      \
+            multipole_asym_term(asym, n_lm_tab, (ci_idx), (l_val), reg > 0,          \
+                                dlr_edge, 1, &_Cc_sc, &_dCc_dlr, &_d2Cc_dlr2);       \
+        }                                                                             \
         double _Cv = _Cc_sc, _dv = _dCc_dlr, _d2v = _d2Cc_dlr2;                    \
         if (log_scaling) {                                                            \
             _d2v = _d2Cc_dlr2*C0_val + 2.0*_dCc_dlr*dC0_dlr + _Cc_sc*d2C0_dlr2;   \
@@ -862,8 +932,7 @@ multipole_density_kernel(
     const int* __restrict__ lm_l,
     const int* __restrict__ lm_m,
     int log_scaling, double invPhi0,
-    double inner_s, double inner_U, double inner_W,
-    double outer_s, double outer_U, double outer_W,
+    const double* __restrict__ asym,
     double inv_4piG,
     double* __restrict__ rho_out,
     int N)
@@ -878,24 +947,24 @@ multipole_density_kernel(
 
     double logr=log(r);
 
-    // Inner extrapolation: density from l=0 power-law
-    // nabla^2 (U*r^s + W) = U * s*(s+1) * r^(s-2) / (4*pi)
-    if (logr < logr_min) {
-        double dlr = logr - logr_min;
-        double r_ratio_s = (inner_s != 0.0) ? exp(inner_s * dlr) : 1.0;
-        // For l=0: Laplacian = (d2C/dlogr^2 + dC/dlogr) / r^2
-        double dC_dlr = inner_U * inner_s * r_ratio_s;
-        double d2C_dlr2 = inner_U * inner_s * inner_s * r_ratio_s;
-        double laplacian = (d2C_dlr2 + dC_dlr) / (r * r);
-        rho_out[tid] = MUL0 * PREFACT[0] * laplacian * inv_4piG;
-        return;
+    // On the grid the harmonics are splines; beyond it, power laws (reg != 0),
+    // which are not log-scaled.  Their W term is harmonic and is left out, so
+    // that the density is not a difference of large numbers.
+    double dlr_edge;
+    const int reg = multipole_region(logr, logr_min, dlogr, n_intervals, &dlr_edge);
+    const int n_lm_tab = n_lm;
+    int k = 0;
+    double s = 0.0;
+    if (reg == 0) {
+        k = (int)((logr - logr_min) * inv_dlogr);
+        if (k < 0) k = 0;
+        if (k >= n_intervals) k = n_intervals - 1;
+        s = (logr - (logr_min + k * dlogr)) * inv_dlogr;
+        if (s < 0.0) s = 0.0; if (s > 1.0) s = 1.0;
+    } else {
+        log_scaling = 0;
+        if (fabs(dlr_edge) > MULT_FAR) n_lm = 1;
     }
-
-    int k=(int)((logr-logr_min)*inv_dlogr);
-    if (k<0) k=0;
-    if (k>=n_intervals) { rho_out[tid]=0.; return; }  // beyond grid: density->0 (Keplerian tail)
-    double s=(logr-(logr_min+k*dlogr))*inv_dlogr;
-    if (s<0.) s=0.; if (s>1.) s=1.;
 
     double cos_theta=pz/r, sin_theta=Rcyl/r, phi_az=atan2(py,px);
 
@@ -904,11 +973,15 @@ multipole_density_kernel(
     double cm = 1.0, sm = 0.0;  // rolling: cos(absm*phi), sin(absm*phi)
 
     // c=0: evaluate + log-scaling inverse.  P_0^0 = PREFACT[0] (constant).
-    double C0_sc, dC0_sc_ds, d2C0_sc_ds2;
-    quintic_eval(poly, 0, k, n_intervals, s, &C0_sc, &dC0_sc_ds, &d2C0_sc_ds2);
+    double C0_sc = 0.0, dC0_sc_ds = 0.0, d2C0_sc_ds2 = 0.0;
+    if (reg == 0)
+        quintic_eval(poly, 0, k, n_intervals, s, &C0_sc, &dC0_sc_ds, &d2C0_sc_ds2);
     double C0_val    = C0_sc;
     double dC0_dlr   = dC0_sc_ds * inv_dlogr;
     double d2C0_dlr2 = d2C0_sc_ds2 * inv_dlogr * inv_dlogr;
+    if (reg != 0)
+        multipole_asym_term(asym, n_lm_tab, 0, 0, reg > 0, dlr_edge, 0,
+                            &C0_val, &dC0_dlr, &d2C0_dlr2);
 
     if (log_scaling) {
         double expX   = exp(C0_sc);
@@ -948,9 +1021,15 @@ multipole_density_kernel(
 #define ACCUM_DEN(ci_idx, l_val, m_val, raw_lm)                                 \
         {                                                                         \
             double _Plm = (raw_lm) * pfact_cur;                                  \
-            double _Cc, _dC, _d2C;                                               \
-            quintic_eval(poly,(ci_idx),k,n_intervals,s,&_Cc,&_dC,&_d2C);        \
-            double _dlr = _dC*inv_dlogr, _d2lr = _d2C*inv_dlogr*inv_dlogr;      \
+            double _Cc, _dlr, _d2lr;                                             \
+            if (reg == 0) {                                                       \
+                double _dC, _d2C;                                                 \
+                quintic_eval(poly,(ci_idx),k,n_intervals,s,&_Cc,&_dC,&_d2C);    \
+                _dlr = _dC*inv_dlogr; _d2lr = _d2C*inv_dlogr*inv_dlogr;         \
+            } else {                                                              \
+                multipole_asym_term(asym, n_lm_tab, (ci_idx), (l_val), reg > 0,  \
+                                    dlr_edge, 0, &_Cc, &_dlr, &_d2lr);           \
+            }                                                                     \
             double _Cv=_Cc, _dv=_dlr, _d2v=_d2lr;                               \
             if (log_scaling) {                                                    \
                 _d2v = _d2lr*C0_val + 2.0*_dlr*dC0_dlr + _Cc*d2C0_dlr2;        \

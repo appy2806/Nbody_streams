@@ -63,7 +63,7 @@ __constant__ double CS_COEF[17] = {
 
 // 2*sqrt(pi) and 2*sqrt(2*pi)
 #define CS_MUL0  3.5449077018110318
-#define CS_MUL1  5.0132565706694072
+#define CS_MUL1  5.0132565492620005
 
 // ---------------------------------------------------------------------------
 //  binSearch_device --- find cell index i such that grid[i] <= x < grid[i+1]

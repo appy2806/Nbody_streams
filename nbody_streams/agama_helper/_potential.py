@@ -200,152 +200,135 @@ def _prep_xyz(xyz) -> Tuple[cp.ndarray, bool]:
 # CPU preprocessing helpers (quintic spline + log-scaling)
 # ---------------------------------------------------------------------------
 
-def _compute_invPhi0(phi_l0: np.ndarray,
-                     dphi_dr_l0: np.ndarray,
-                     r_grid: np.ndarray) -> Tuple[float, float, float, float]:
+def _power_law_coefs(Phi1, Phi2, dPhi1, r1, r2, v, s0):
     """
-    Compute Agama's ``invPhi0`` parameter for the l=0 log-scaling,
-    plus inner power-law extrapolation coefficients (s, U, W).
+    Three-parameter power-law continuation of harmonics beyond the grid,
 
-    Replicates ``computeExtrapolationCoefs(v=0, inner)`` from
-    ``potential_multipole.cpp``, lines 509-558.
+        Phi(r) = U (r/r1)^s + W (r/r1)^v      (U (r/r1)^s ln(r/r1) if s == v),
+
+    from Phi at the edge node r1 and the next node r2 and dPhi/dr at r1.
+    ``v`` is ``l`` for the inward and ``-l-1`` for the outward continuation;
+    ``s0`` is the slope of the l=0 term on the same side, which the other
+    terms may not overtake.  Vectorised over harmonics.
+
+    Port of the second half of ``computeExtrapolationCoefs`` in Agama's
+    ``potential_multipole.cpp``.  Returns ``s, U, W``.
+    """
+    from scipy.special import lambertw
+
+    Phi1, Phi2, dPhi1, v = (np.asarray(a, dtype=np.float64) for a in (Phi1, Phi2, dPhi1, v))
+    lnr = np.log(r2 / r1)
+    num1, num2, den1, den2 = r1 * dPhi1, v * Phi1, Phi1, Phi2 * np.exp(-v * lnr)
+    safety = 100.0 * np.finfo(np.float64).eps
+    with np.errstate(all="ignore"):
+        A = lnr * (num1 - num2) / (den1 - den2)
+        # no solution, or one dominated by rounding: keep only the W term
+        bad = (~np.isfinite(A) | (A >= 0)
+               | (np.abs(num1 - num2) < np.maximum(np.abs(num1), np.abs(num2)) * safety)
+               | (np.abs(den1 - den2) < np.maximum(np.abs(den1), np.abs(den2)) * safety))
+        Ag = np.where(bad, -0.5, A)
+        # x = (s-v) ln(r2/r1) solves x = A (1 - exp(x)).  x = 0 is always a
+        # solution; the other one is on the branch of W that A itself is not on.
+        arg = Ag * np.exp(Ag)
+        lw = np.where(Ag > -1.0, np.real(lambertw(arg, k=-1)), np.real(lambertw(arg, k=0)))
+        s = np.where(np.abs(Ag + 1.0) < np.sqrt(np.finfo(np.float64).eps), v, v + (Ag - lw) / lnr)
+        s = np.where((v >= 0) & ~np.isfinite(s), 2.0, s)                 # constant-density core
+        s = np.where((v < 0) & (~np.isfinite(s) | (s >= 0)), -2.0, s)    # rho ~ r^-4 outside
+        s = np.where(v > 0, np.maximum(s, s0), s)
+        s = np.where(v < -1, np.minimum(s, s0), s)
+        deg = s == v
+        dsv = np.where(deg, 1.0, s - v)
+        U = np.where(deg, r1 * dPhi1 - v * Phi1, (r1 * dPhi1 - v * Phi1) / dsv)
+        W = np.where(deg, Phi1, (r1 * dPhi1 - s * Phi1) / (-dsv))
+    return np.where(bad, 0.0, s), np.where(bad, 0.0, U), np.where(bad, Phi1, W)
+
+
+def _central_coefs(Phi1, Phi2, dPhi1, dPhi2, r1, r2):
+    """
+    Inward continuation of the l=0 term: ``s, U, W, Q`` of
+
+        Phi(r) = W + U (r/r1)^s + Q (r/r1)^2,
+
+    i.e. a density ``rho ~ r^(s-2) + const``, from Phi and dPhi/dr at the first
+    two nodes.  Used when it has a solution with s > 2 and a density of one
+    sign; otherwise Q = 0 and the three-parameter form of
+    :func:`_power_law_coefs` is used.
+
+    Port of the first half of ``computeExtrapolationCoefs`` (v = 0) in Agama's
+    ``potential_multipole.cpp``.
+    """
+    from scipy.optimize import brentq
+
+    eps = np.finfo(np.float64).eps
+    ratio, coef = r2 / r1, (Phi2 - Phi1) / r1
+
+    def fnc(s):
+        rs = ratio ** (s - 1.0)
+        return (coef * (rs - ratio) + (dPhi2 - dPhi1 * rs) * 0.5 * (ratio * ratio - 1.0)
+                + (dPhi1 * ratio - dPhi2) * (ratio * rs - 1.0) / s)
+
+    lo, hi = 2.0 + 3.0 * np.sqrt(eps), 8.0        # s = 2 is always a root
+    with np.errstate(all="ignore"):
+        flo, fhi = fnc(lo), fnc(hi)
+        if np.isfinite(flo) and np.isfinite(fhi) and flo * fhi <= 0.0:
+            s = brentq(fnc, lo, hi, xtol=1e-15, rtol=4.0 * eps)
+            rs = ratio ** (s - 1.0)
+            U = (dPhi2 * r1 - dPhi1 * r2) / (rs - ratio) / s
+            Q = (dPhi1 * rs - dPhi2) * r1 / (rs - ratio) * 0.5
+            # accept only if the density has one sign between r = 0 and r1
+            if 6.0 * Q * (6.0 * Q + s * (s + 1.0) * U) > 0.0:
+                return float(s), float(U), float(Phi1 - U - Q), float(Q)
+    s, U, W = _power_law_coefs(Phi1, Phi2, dPhi1, r1, r2, 0.0, np.nan)
+    return float(s), float(U), float(W), 0.0
+
+
+def _asymptotes(r_grid: np.ndarray, phi: np.ndarray, dphi_dr: np.ndarray,
+                lm_l: np.ndarray) -> Tuple[np.ndarray, float]:
+    """
+    Power-law continuation of every harmonic inside the first and outside the
+    last radial node (Agama's ``initAsympt`` / ``PowerLawMultipole``).
+
+    Parameters
+    ----------
+    r_grid : (nR,)        radial nodes
+    phi, dphi_dr : (nR, n_lm)   coefficients and their radial derivatives,
+        column 0 being the l=0 term
+    lm_l : (n_lm,)        l of each column
 
     Returns
     -------
+    asym : (1 + 6 n_lm,) float64
+        ``[Q, (s, U, W) per column inside, (s, U, W) per column outside]``, the
+        layout ``multipole_asym_term`` reads.
     invPhi0 : float
-        1/W  if the inner asymptote warrants it, otherwise 0.
-    s, U, W : float
-        Inner extrapolation: Phi_0(r) = U*(r/r0)^s + W  for r < r0.
+        1 / Phi_0(r=0) when the central potential is finite and deeper than at
+        every node, else 0: the constant of Agama's log-scaling of the l=0 term.
     """
-    try:
-        from scipy.special import lambertw as _lambertw
-    except ImportError:
-        return 0.0, 0.0, 0.0, phi_l0[0]
+    n_lm = phi.shape[1]
+    l = np.asarray(lm_l, dtype=np.float64)
+    inner = np.zeros((n_lm, 3))
+    outer = np.zeros((n_lm, 3))
 
-    Phi1, Phi2   = phi_l0[0],    phi_l0[1]
-    dPhi1, dPhi2 = dphi_dr_l0[0], dphi_dr_l0[1]   # dPhi/dr (not dPhi/dlogr)
-    r1, r2       = r_grid[0],    r_grid[1]
+    s0, U0, W0, Q = _central_coefs(phi[0, 0], phi[1, 0], dphi_dr[0, 0], dphi_dr[1, 0],
+                                   r_grid[0], r_grid[1])
+    inner[0] = s0, U0, W0
+    if n_lm > 1:
+        inner[1:] = np.column_stack(_power_law_coefs(
+            phi[0, 1:], phi[1, 1:], dphi_dr[0, 1:], r_grid[0], r_grid[1], l[1:], s0))
+    so, Uo, Wo = _power_law_coefs(phi[-1, :1], phi[-2, :1], dphi_dr[-1, :1],
+                                  r_grid[-1], r_grid[-2], -1.0, np.nan)
+    outer[0] = so[0], Uo[0], Wo[0]
+    if n_lm > 1:
+        outer[1:] = np.column_stack(_power_law_coefs(
+            phi[-1, 1:], phi[-2, 1:], dphi_dr[-1, 1:], r_grid[-1], r_grid[-2],
+            -l[1:] - 1.0, so[0]))
 
-    lnr  = np.log(r2 / r1)
-    num1 = r1 * dPhi1    # = dPhi/d(logr) at r1
-
-    SAFETY = 100.0 * np.finfo(np.float64).eps
-    if (abs(num1) == 0.0 or
-            abs(Phi1 - Phi2) < SAFETY * max(abs(Phi1), abs(Phi2))):
-        return 0.0, 0.0, 0.0, Phi1
-
-    A = lnr * num1 / (Phi1 - Phi2)
-
-    if not np.isfinite(A) or A >= 0.0:
-        return 0.0, 0.0, 0.0, Phi1
-
-    sqrt_eps = np.sqrt(np.finfo(np.float64).eps)
-    if abs(A + 1.0) < sqrt_eps:
-        s = 0.0
-    else:
-        lw_arg = A * np.exp(A)
-        branch = 0 if A > -1.0 else -1
-        lw_val = float(np.real(_lambertw(lw_arg, k=branch)))
-        s = (A - lw_val) / lnr   # v=0
-
-    if not np.isfinite(s):
-        s = 2.0  # constant-density-core fallback
-
-    # Compute U, W : matches C++ lines 543-548 (no early return for s<=0)
-    v = 0  # l=0 inner extrapolation
-    if s != v:
-        U = (r1 * dPhi1 - v * Phi1) / (s - v)
-        W = (r1 * dPhi1 - s * Phi1) / (v - s)
-    else:
-        U = r1 * dPhi1 - v * Phi1
-        W = Phi1
-
-    # v=0 special: compare power-law vs cubic-polynomial prediction for dPhi2
-    # (C++ lines 550-561 : always runs, may override s to 2)
-    dPhi2a = U * s * np.exp(s * lnr) / r2 if s != 0 else r1 * dPhi1 / r2
-    dPhi2b = (r2 / r1 * (6.0*r1*(Phi2-Phi1)/(r2-r1) - dPhi1*(2*r1+r2))) / (2*r2+r1)
-    if abs(dPhi2 - dPhi2b) < abs(dPhi2 - dPhi2a):
-        # Adopt constant-density-core (s=2) extrapolation
-        s = 2.0
-        U = 0.5 * r1 * dPhi1
-        W = Phi1 - U
-
-    # Now check s>0 (matches C++ caller line 1653: invPhi0 = s>0 ? 1./W : 0)
-    if s <= 0.0:
-        return 0.0, float(s), float(U), float(W)
-
-    invPhi0 = 1.0 / W
-
-    # Safety: reset if any grid point violates the log-scaling requirement
-    if np.any(phi_l0 * invPhi0 >= 1.0):
+    invPhi0 = 1.0 / W0 if s0 > 0 else 0.0
+    # a potential that is not monotonic cannot follow its central power law
+    if np.any(phi[:, 0] * invPhi0 >= 1.0):
         invPhi0 = 0.0
-
-    return float(invPhi0), float(s), float(U), float(W)
-
-
-def _compute_outer_extrap(phi_l0: np.ndarray,
-                          dphi_dr_l0: np.ndarray,
-                          r_grid: np.ndarray) -> Tuple[float, float, float]:
-    """
-    Outer power-law extrapolation for l=0: Phi(r) = W*(r/r_N)^(-1) + U*(r/r_N)^s
-    for r > r_N (last grid point).
-
-    Replicates ``computeExtrapolationCoefs(v=-1, outer)`` from
-    ``potential_multipole.cpp``.  The W term is the Keplerian -GM/r component
-    (zero Laplacian); U*(r/r_N)^s is the residual whose density contribution
-    is U*s*(s+1)*(r/r_N)^s / r^2 / (4piG).
-
-    Returns
-    -------
-    outer_s, outer_U, outer_W : float
-    """
-    try:
-        from scipy.special import lambertw as _lambertw
-    except ImportError:
-        return 0.0, 0.0, float(phi_l0[-1])
-
-    v    = -1          # outer l=0: Keplerian falloff
-    Phi1  = float(phi_l0[-1])
-    Phi2  = float(phi_l0[-2])
-    dPhi1 = float(dphi_dr_l0[-1])   # dPhi/dr (not dPhi/dlogr) at last point
-    r1    = float(r_grid[-1])
-    r2    = float(r_grid[-2])
-
-    lnr  = np.log(r2 / r1)          # < 0 since r2 < r1
-    num1 = r1 * dPhi1                # dPhi/d(logr) at r1
-    num2 = v * Phi1                  # = -Phi1
-    den1 = Phi1
-    den2 = Phi2 * np.exp(-v * lnr)  # Phi2 * (r2/r1)
-
-    SAFETY = 100.0 * np.finfo(float).eps
-    roundoff = (abs(num1 - num2) < max(abs(num1), abs(num2)) * SAFETY or
-                abs(den1 - den2) < max(abs(den1), abs(den2)) * SAFETY)
-
-    if not np.isfinite(Phi1) or roundoff or den1 == den2:
-        # Near-Keplerian: only 1/r term, density = 0
-        return 0.0, 0.0, Phi1
-
-    A = lnr * (num1 - num2) / (den1 - den2)
-
-    if not np.isfinite(A) or A >= 0:
-        return 0.0, 0.0, Phi1
-
-    # x = (s-v)*lnr satisfies x = A*(1 - exp(x)); solve via Lambert W
-    s = (float(v) if abs(A + 1) < np.sqrt(np.finfo(float).eps) else
-         v + (A - float(np.real(_lambertw(A * np.exp(A), k=0 if A > -1 else -1)))) / lnr)
-
-    # Safeguard: outer density must decay (s < 0); fallback gives rho ~ r^-4
-    if not np.isfinite(s) or s >= 0:
-        s = -2.0
-
-    if s != v:
-        U = (r1 * dPhi1 - v * Phi1) / (s - v)
-        W = (r1 * dPhi1 - s * Phi1) / (v - s)
-    else:
-        U = r1 * dPhi1 - v * Phi1
-        W = Phi1
-
-    return float(s), float(U), float(W)
+    asym = np.concatenate([[Q], inner.ravel(), outer.ravel()]).astype(np.float64)
+    return asym, float(invPhi0)
 
 
 def _solve_quintic_d2(logr: np.ndarray,
@@ -459,6 +442,9 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
         r_grid      : (nR,) float64
         log_scaling : int  (0 or 1)
         invPhi0     : float
+        asym        : (1 + 6 n_lm,) float64, the power laws that continue every
+                      harmonic inside the first and outside the last node
+                      (see :func:`_asymptotes`)
     """
     if coefs.dphi_dr is None:
         raise ValueError(
@@ -482,8 +468,9 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
 
     # dPhi/dr -> dPhi/d(logr) = r * dPhi/dr
     dphi_dlogr = dphi_dr * r_grid[:, np.newaxis]    # (nR, n_lm)
-    # Keep a reference to dphi/dr at l=0 for _compute_invPhi0 (updated during resample)
-    dphi_dr_l0 = dphi_dr[:, 0]
+    # The power laws beyond the grid are fixed by the nodes of the grid as
+    # given (as in Agama), not by a resampled one.
+    r_nodes, phi_nodes, dphi_dr_nodes = r_grid, phi, dphi_dr
 
     if max_err > 1e-3:
         # Non-log-uniform grid (e.g. King tidal cutoff causes clustered spacing).
@@ -498,7 +485,6 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
         phi_new        = spl(logr_new)
         dphi_dlogr_new = spl(logr_new, 1)
 
-        dphi_dr_l0  = dphi_dlogr_new[:, 0] / r_new   # updated for _compute_invPhi0
         phi         = phi_new
         dphi_dlogr  = dphi_dlogr_new
         r_grid      = r_new
@@ -519,10 +505,6 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
     inv_dlogr   = 1.0 / dlogr
     n_intervals = nR - 1
 
-    # Outer power-law extrapolation from the last two unscaled grid points.
-    # Must be computed before log-scaling modifies phi_l0.
-    outer_s, outer_U, outer_W = _compute_outer_extrap(phi[:, 0], dphi_dr_l0, r_grid)
-
     lm_l = np.array([l for l, m in coefs.lm_labels], dtype=np.int32)
     lm_m = np.array([m for l, m in coefs.lm_labels], dtype=np.int32)
     lmax = int(lm_l.max())
@@ -538,6 +520,7 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
     lm_m       = lm_m[_srt]
     phi        = phi[:, _srt]
     dphi_dlogr = dphi_dlogr[:, _srt]
+    phi_nodes, dphi_dr_nodes = phi_nodes[:, _srt], dphi_dr_nodes[:, _srt]
 
     # ------------------------------------------------------------------
     # Zero-coefficient pruning: drop (l,m) columns where all phi values
@@ -552,6 +535,7 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
         n_pruned = int(n_lm - keep_mask.sum())
         phi          = phi[:, keep_mask]
         dphi_dlogr   = dphi_dlogr[:, keep_mask]
+        phi_nodes, dphi_dr_nodes = phi_nodes[:, keep_mask], dphi_dr_nodes[:, keep_mask]
         lm_l         = lm_l[keep_mask]
         lm_m         = lm_m[keep_mask]
         n_lm         = int(keep_mask.sum())
@@ -562,15 +546,11 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
     # ------------------------------------------------------------------
     phi_l0      = phi[:, 0]
     log_scaling = bool(np.all(phi_l0 < 0.0))
-    invPhi0     = 0.0
 
-    inner_s = 0.0
-    inner_U = 0.0
-    inner_W = float(phi_l0[0])  # default: constant at boundary value
-
-    if log_scaling:
-        invPhi0, inner_s, inner_U, inner_W = _compute_invPhi0(
-            phi_l0, dphi_dr_l0, r_grid)
+    # Power laws beyond the grid, and the constant of the l=0 log-scaling
+    asym, invPhi0 = _asymptotes(r_nodes, phi_nodes, dphi_dr_nodes, lm_l)
+    if not log_scaling or np.any(phi_l0 * invPhi0 >= 1.0):
+        invPhi0 = 0.0
 
     phi_sc         = phi.copy()
     dphi_dlogr_sc  = dphi_dlogr.copy()
@@ -637,12 +617,7 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
         r_grid      = r_grid,
         log_scaling = int(log_scaling),
         invPhi0     = float(invPhi0),
-        inner_s     = float(inner_s),
-        inner_U     = float(inner_U),
-        inner_W     = float(inner_W),
-        outer_s     = float(outer_s),
-        outer_U     = float(outer_U),
-        outer_W     = float(outer_W),
+        asym        = asym,
     )
 
 
@@ -695,12 +670,7 @@ class MultipolePotentialGPU(_GPUPotBase):
         self._lmax        = int(data["lmax"])
         self._log_scaling = int(data["log_scaling"])
         self._invPhi0     = float(data["invPhi0"])
-        self._inner_s     = float(data["inner_s"])
-        self._inner_U     = float(data["inner_U"])
-        self._inner_W     = float(data["inner_W"])
-        self._outer_s     = float(data["outer_s"])
-        self._outer_U     = float(data["outer_U"])
-        self._outer_W     = float(data["outer_W"])
+        self._d_asym      = cp.asarray(data["asym"], dtype=cp.float64)
         self._inv_4piG    = _INV_4PIG
         self._set_precision(precision)
 
@@ -805,12 +775,7 @@ class MultipolePotentialGPU(_GPUPotBase):
                 self._d_lm_l, self._d_lm_m,
                 np.int32(self._log_scaling),
                 np.float64(self._invPhi0),
-                np.float64(self._inner_s),
-                np.float64(self._inner_U),
-                np.float64(self._inner_W),
-                np.float64(self._outer_s),
-                np.float64(self._outer_U),
-                np.float64(self._outer_W))
+                self._d_asym)
 
     def _launch_eval(self, arr, do_grad: bool):
         """Potential, and the force when *do_grad*, for a C-contiguous float64
@@ -1031,7 +996,7 @@ _CS_COEF = np.array([
     -0.5969753602424046,  0.6062313441538353,
 ])
 _CS_MUL0 = 3.5449077018110318   # 2*sqrt(pi)
-_CS_MUL1 = 5.0132565706694072   # 2*sqrt(2*pi)
+_CS_MUL1 = 5.0132565492620005   # 2*sqrt(2*pi)
 
 
 def _sph_harm_agama(lmax: int, m: int, ct: float, st: float) -> np.ndarray:
