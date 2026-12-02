@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fast_sims` works with Agama builds that predate `separateTime`.**
+  2.4.0 passed `separateTime=True` to every `agama.orbit` call, which Agama
+  older than June 2026 rejects (`TypeError: ... unexpected keyword argument
+  'separateTime'`), breaking `create_particle_spray_stream` and
+  `run_restricted_nbody`. The calls now go through one wrapper that requests
+  the two-array output where Agama offers it and repacks the older packed
+  output otherwise. Results are bit-identical on both and no `FutureWarning`
+  is raised on either.
+
 ## [2.4.0] - 2026-11-21
 
 Highlights: GPU tree to 2^29 particles with an accurate memory guard and

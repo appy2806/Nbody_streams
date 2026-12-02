@@ -27,6 +27,7 @@ except ImportError:
     AGAMA_AVAILABLE = False
 
 from ._common import (
+    _agama_orbit,
     _create_perturber_potential,
     _find_prog_pot_Nparticles,
     _get_prog_GalaxyModel,
@@ -228,10 +229,9 @@ def run_restricted_nbody(
         pot_sat, prog_init = _find_prog_pot_Nparticles(
             xv, sat_cen_present, masses=masses,
         )
-        time_sat, orbit_sat = agama.orbit(
+        time_sat, orbit_sat = _agama_orbit(
             ic=prog_init, potential=pot_host_eff,
             time=time_total, timestart=time_end - time_total, trajsize=0,
-            separateTime=True,
         )
 
     # --- Main integration loop ---
@@ -275,10 +275,10 @@ def run_restricted_nbody(
         pot_total = agama.Potential(pot_host_eff, pot_sat_moving)
 
         # Integrate particles
-        times, traj_phase_space = agama.orbit(
+        times, traj_phase_space = _agama_orbit(
             ic=xv, potential=pot_total, trajsize=trajsize_each_step,
             verbose=verbose, time=time_step, timestart=time_begin,
-            accuracy=accuracy_integ, separateTime=True,
+            accuracy=accuracy_integ,
         )  # times (N, S), traj_phase_space (N, S, 6)
 
         traj_times = times[0]

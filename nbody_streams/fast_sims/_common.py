@@ -23,6 +23,70 @@ __all__: list[str] = []  # nothing public - internal helpers only
 
 
 # ---------------------------------------------------------------------------
+# agama.orbit across Agama versions
+# ---------------------------------------------------------------------------
+
+# Whether agama.orbit accepts the separateTime keyword (added in June 2026).
+# Assumed True until a call is rejected, then remembered.
+_ORBIT_TAKES_SEPARATE_TIME = True
+
+
+def _agama_orbit(**kwargs: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Call ``agama.orbit`` and return ``(times, trajectories)`` on any Agama.
+
+    Newer Agama returns the timestamps and the trajectories as two arrays when
+    called with ``separateTime=True``; older Agama does not know the keyword
+    and returns them packed in one object array.  This wrapper asks for the
+    new format where it exists and repacks the old one where it does not, so
+    callers always get Agama's ``separateTime=True`` layout.
+
+    For trajectory-only calls: ``trajsize`` set, a numeric ``dtype``, and no
+    ``targets``, ``der`` or ``lyapunov``.
+
+    Parameters
+    ----------
+    **kwargs
+        Passed to ``agama.orbit`` (without ``separateTime``).
+
+    Returns
+    -------
+    times : np.ndarray
+        Shape ``(S,)`` for a single orbit and ``(N, S)`` for N orbits with the
+        same number of points; a length-N object array of 1-D arrays when the
+        orbits differ in length.
+    trajectories : np.ndarray
+        Shape ``(S, 6)``, ``(N, S, 6)``, or a length-N object array of
+        ``(S_i, 6)`` arrays, matching *times*.
+    """
+    global _ORBIT_TAKES_SEPARATE_TIME
+
+    if _ORBIT_TAKES_SEPARATE_TIME:
+        try:
+            return agama.orbit(separateTime=True, **kwargs)
+        except (TypeError, ValueError) as err:
+            # Only an unknown-keyword rejection falls through; it is raised
+            # while parsing the arguments, before any orbit is integrated.
+            if 'separatetime' not in str(err).lower():
+                raise
+            _ORBIT_TAKES_SEPARATE_TIME = False
+
+    result = agama.orbit(**kwargs)
+    if isinstance(result, tuple):
+        # An Agama where the two-array format is the only one.
+        return result
+
+    if result.ndim == 1:
+        # Single orbit: [times, trajectory].
+        return result[0], result[1]
+
+    # N orbits: object array of shape (N, 2) holding [times_i, trajectory_i].
+    times, trajs = result[:, 0], result[:, 1]
+    if len({len(t) for t in times}) == 1:
+        return np.stack(times), np.stack(trajs)
+    return times, trajs
+
+
+# ---------------------------------------------------------------------------
 # Velocity dispersion for dynamical friction
 # ---------------------------------------------------------------------------
 
@@ -188,10 +252,9 @@ def _integrate_orbit_with_dynamical_friction(
     orbit : np.ndarray, shape ``(len(times), 6)``
         Trajectory.
     """
-    time_sat, orbit_sat = agama.orbit(
+    time_sat, orbit_sat = _agama_orbit(
         ic=ic, potential=pot_host,
         time=-time_total, timestart=time_end, trajsize=trajsize,
-        separateTime=True,
     )
 
     if mass == 0:
@@ -403,21 +466,19 @@ def _create_perturber_potential(
     t_start = time_end - time_total  # simulation start time
 
     # Always integrate the full orbit: rewind from impact to sim start, then forward.
-    w_subhalo_init = agama.orbit(
+    w_subhalo_init = _agama_orbit(
         potential=pot_host,
         ic=w_subhalo_impact,
         time=t_start - time_impact,   # negative -> rewind
         timestart=time_impact,
         trajsize=1,
-        separateTime=True,
     )[1][0]
-    traj_perturber = np.column_stack(agama.orbit(
+    traj_perturber = np.column_stack(_agama_orbit(
         potential=pot_host,
         ic=w_subhalo_init,
         time=time_total,
         timestart=t_start,
         trajsize=0,
-        separateTime=True,
     ))
 
     eps = 1e-5  # sharp step without cubic spline ringing
