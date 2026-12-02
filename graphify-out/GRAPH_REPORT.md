@@ -1,17 +1,17 @@
-# Graph Report - Nbody_streams  (2026-12-01)
+# Graph Report - Nbody_streams  (2026-12-02)
 
 ## Corpus Check
-- 145 files · ~245,605 words
+- 152 files · ~281,194 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 26 file(s) not represented in the graph (top: .ipynb 8, (none) 6, .ini 4)
 
 ## Summary
-- 3265 nodes · 6893 edges · 251 communities (118 shown, 133 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 384 edges (avg confidence: 0.88)
+- 3609 nodes · 7731 edges · 262 communities (126 shown, 136 thin omitted)
+- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 400 edges (avg confidence: 0.89)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `8d0a0de9`
+- Built from commit: `784fd035`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -19,32 +19,32 @@
 - _make_ic
 - _AnalyticBase
 - sph_kernels.py
-- _load.py
+- _total_energy_spline
 - _nfw_potential
-- numpy
-- fields.py
+- ._write_old_format
+- tree_gravity_gpu
 - `nbody_streams.viz` — Visualization
 - convert_coords
-- create_particle_spray_stream
-- PotentialGPU
-- _build_single
-- run_simulation
+- test_fast_sims.py
+- test_orbit.py
+- _RotatedBase
+- ndarray
 - generate_stream_coords
 - _AnalyticBase
 - tree_gravity_gpu
 - CylSplineCoefs dataclass
-- tempfile
+- _StepWatchdog
 - test_phase2_analytic.py
-- os
-- test_analytic_precision.py
-- CellData
+- typing
+- xyz
+- buildTree.cu
 - test_newtons_third_law.py
-- ParticleReader
+- nbody_io.py
 - .radial_power
-- test_phase2_analytic.py
+- test_fit_multipole.py
 - `nbody_streams.utils` — Analysis Utilities
 - fit_dehnen_profile
-- nbody_io.py
+- _fit_multipole.py
 - load_agama_evolving_potential
 - create_evolving_ini
 - Treecode.h
@@ -53,98 +53,94 @@
 - create_snapshot_dict
 - .dark
 - test_coords.py
-- _coefs.py
-- nbody_io.py
-- run_nbody_gpu
+- _CoefTimeAxisMixin
+- test_small_n.py
+- TestLoadPotentialGPU
 - `nbody_streams.agama_helper`
 - Changelog
-- test_multi_species.py
+- _fire.py
 - Species
-- run.py
-- _spheroid.py
-- test_restart_files.py
+- MultipoleCoefs
+- math
+- _coefs.py
 - _random_xv
-- MultipolePotentialGPU
+- ._desort
 - r"""Fit a spheroid (Zhao / generalised double-power-law) density profile.      I
-- Particle4
-- UniformAccelerationGPU
+- .star
+- test_multipole_edges.py
 - treewalk_warp
 - treeGPU_interface.cu
 - Ellipsoidal radius and particle selection (numba-accelerated).      Computes the
-- _save_restart
-- host_mem
+- nbody_io.py
+- cuda_mem
 - Generate num_pts points on a sphere using the Fibonacci spiral.      Points are
 - Implementation internals
-- load_agama_potential
+- _pts
 - computeMultipoles.cu
 - TreeGPU
 - test_chandrasekhar.py
 - Particle4
-- run_simulation
+- RotatingPotentialGPU
 - _find_cudart
 - .alloc
 - make_df_force_extra
-- test_viz.py
-- computeMultipoles.cu
-- EvolvingPotentialGPU
 - ScaledPotentialGPU
-- transforms.py
+- computeMultipoles.cu
+- ShiftedPotentialGPU
 - test_chandrasekhar.py
-- _spheroid.py
+- transforms.py
+- compute_sigma_r
+- agama
 - main.py
 - vec<4,float>
 - plot_density
-- test_recentre.py
+- test_multipole_precision.py
 - CylSplinePotentialGPU
 - Writers and materialization
 - run_nbody_gpu
-- ShiftedPotentialGPU
+- CylSplineCoefs
 - GPU potential evaluation (PotentialGPU)
 - FIRE helpers
 - Dynamical friction
 - cuda_primitives.h
 - Quick-start workflow
-- test_recentre.py
-- agama_helper/__init__.py
+- MultipoleCoefs
+- load_agama_evolving_potential
 - TestBoundCenterPhi
 - TreeGPU
-- read_coefs
+- .from_file
 - Quadrupole
 - vector3
 - Loading Agama potentials
-- test_phase1_multipole.py
-- nbody_streams/__init__.py
+- OrbDesc
+- fields.py
 - index.md
 - plots.py
 - Quick start
-- ThrustCachingAllocator
-- _StepWatchdog
+- TestConservationGPU
+- OrbDPRKN8
 - convert_vectors
 - render_surface_density
 - _cylspl_potential_kernel.cu
-- AGAMA_GPU — Development Notes
 - test_phase3_cylspline.py
-- cuda_mem
+- test_phase3_cylspline.py
+- test_basic.py
 - plot_stream_evolution
-- read_snapshot_times
+- _analytic_source
 - get_smoothing_lengths
-- _AgamaTimeSpline
+- mfit_angular
 - Public API
 - vec<3,float>
 - _multipole_potential_kernel.cu
 - _potential.py
-- double_power_law_density
+- fit_double_spheroid_profile
 - GroupData
-- TestConservationMultiSpecies
 - .test_fallback_gives_reasonable_sigma
 - Chandrasekhar dynamical friction
-- cutil.h
-- test_tree.py
 - run_nbody_gpu
-- timing_sweep.py
-- .zeroed
+- json
 - Chandrasekhar dynamical friction
-- _IOClock
+- _Basis
 - nbody_streams — Documentation
 - CLAUDE.md
 - PotentialGPU
@@ -210,8 +206,25 @@
 - run_restricted_nbody
 - custom stripping times
 - truncated NFW perturber profile
-- plummer_v_circ
-- _make_kernels
+- create_particle_spray_stream
+- _find_asymptote
+- EvolvingPotentialGPU
+- _LogDensityFit
+- OrbSys
+- _Tables
+- require_cupy
+- OrbDOP853
+- _orbit_kernel.cu
+- run_restricted_nbody
+- test_overflow.py
+- subprocess
+- timing_sweep.py
+- OrbFrame
+- argparse
+- nbody_streams/__init__.py
+- test_particle_sums_match_numpy
+- workdir
+- test_agama_mass_unit
 - Agama external potential integration
 - CPU direct N-body backend
 - CPU tree FMM backend falcON
@@ -239,7 +252,7 @@
 - numba dependency
 - numpy dependency
 - scipy dependency
-- run_restricted_nbody
+- _common.py
 - buildTree phase
 - CellData data structure
 - computeForces phase
@@ -253,29 +266,27 @@
 - _StepWatchdog
 - tree_gravity_gpu
 - TreeGPU handle
-- .dark
+- test_multi_species.py
 - Reading API
 - [2.3.0] - 2026-05-12
 - timing_sweep.py
 - _analytic_potentials.py
 - BuildCounters
-- test_cylspline_precision.py
+- agama_helper/__init__.py
 - __init__.py
-- _is_uniform
-- CylSplinePotentialGPU
 - Species dataclass
 
 ## God Nodes (most connected - your core abstractions)
-1. `PotentialGPU()` - 79 edges
+1. `PotentialGPU()` - 94 edges
 2. `Treecode` - 77 edges
 3. `tree_gravity_gpu()` - 61 edges
-4. `read_coefs()` - 53 edges
-5. `Species` - 52 edges
-6. `MultipolePotentialGPU` - 49 edges
+4. `read_coefs()` - 58 edges
+5. `MultipolePotentialGPU` - 55 edges
+6. `Species` - 52 edges
 7. `load_agama_potential()` - 41 edges
 8. `run_nbody_gpu_tree()` - 40 edges
-9. `load_agama_evolving_potential()` - 37 edges
-10. `CylSplinePotentialGPU` - 37 edges
+9. `SpheroidPotentialGPU` - 39 edges
+10. `MultipoleCoefs` - 37 edges
 
 ## Surprising Connections (you probably didn't know these)
 - ``convert_coords`` --references--> `convert_coords()`  [INFERRED]
@@ -292,11 +303,11 @@
 ## Import Cycles
 - 2-file cycle: `nbody_streams/agama_helper/_coefs.py -> nbody_streams/agama_helper/_load.py -> nbody_streams/agama_helper/_coefs.py`
 
-## Communities (251 total, 133 thin omitted)
+## Communities (262 total, 136 thin omitted)
 
 ### Community 0 - "_make_ic"
-Cohesion: 0.06
-Nodes (14): _com(), _ke(), _make_ic(), _pe(), _run_new_api(), _run_old_api(), _spline_pe(), TestConservationGPU (+6 more)
+Cohesion: 0.07
+Nodes (11): _com(), _ke(), _make_ic(), _pe(), _run_new_api(), _run_old_api(), TestConservationNewAPI, TestConservationOldAPI (+3 more)
 
 ### Community 1 - "_AnalyticBase"
 Cohesion: 0.22
@@ -306,13 +317,13 @@ Nodes (4): _AnalyticBase, AnalyticPotentialGPU(), _prep_xyz(), _squeeze()
 Cohesion: 0.10
 Nodes (11): _argsort_morton_2d(), _cubic_spline_2d_gpu(), _cubic_spline_2d_scalar(), _get_smoothing_lengths_cpu(), _get_smoothing_lengths_gpu(), render_cpu(), render_gpu(), _sph_splat_cpu_kernel() (+3 more)
 
-### Community 5 - "numpy"
-Cohesion: 0.12
-Nodes (10): test_materialize_potential_series_scaling_cylsp(), test_materialize_potential_series_scaling_mult(), test_materialize_potential_timeless_mult(), print_timings(), test_linkage_smoke(), test_find_center_with_velocity(), test_iterative_unbinding(), test_make_uneven_grid() (+2 more)
+### Community 3 - "_total_energy_spline"
+Cohesion: 0.24
+Nodes (3): _spline_pe(), TestConservationMultiSpecies, _total_energy_spline()
 
-### Community 6 - "fields.py"
-Cohesion: 0.05
-Nodes (32): _compute_forces_cpu(), compute_nbody_forces_cpu(), compute_nbody_forces_gpu(), compute_nbody_potential_cpu(), compute_nbody_potential_gpu(), _compute_potential_cpu(), _fused(), _get_force_kernel() (+24 more)
+### Community 6 - "tree_gravity_gpu"
+Cohesion: 0.07
+Nodes (38): compute_nbody_forces_gpu(), _coerce_eps(), tree_gravity_gpu(), _self_gravity(), generate_plummer(), rel_err_stats(), test_accuracy_vs_n(), test_angular_momentum_conservation() (+30 more)
 
 ### Community 7 - "`nbody_streams.viz` — Visualization"
 Cohesion: 0.22
@@ -322,101 +333,93 @@ Nodes (9): `get_smoothing_lengths`, Morton Z-curve sort note, `nbody_streams.viz
 Cohesion: 0.17
 Nodes (3): convert_coords(), _random_positions(), TestConvertCoords
 
-### Community 9 - "create_particle_spray_stream"
-Cohesion: 0.09
-Nodes (8): create_ic_particle_spray_chen2025(), create_ic_particle_spray_fardal2015(), create_particle_spray_stream(), _get_jacobi_rad_vel_mtx(), pot_host(), run(), TestCreateParticleSprayStream, TestICGenerators
+### Community 9 - "test_fast_sims.py"
+Cohesion: 0.18
+Nodes (4): create_ic_particle_spray_chen2025(), create_ic_particle_spray_fardal2015(), _get_jacobi_rad_vel_mtx(), TestICGenerators
 
-### Community 10 - "PotentialGPU"
+### Community 10 - "test_orbit.py"
+Cohesion: 0.10
+Nodes (37): _agama(), _analytic_snapshots(), _dx(), _evolving(), _evolving_files(), _host_pair(), _ics(), _piecewise() (+29 more)
+
+### Community 12 - "ndarray"
 Cohesion: 0.12
-Nodes (3): _has_time_table(), PotentialGPU(), TestMultiSectionINI
-
-### Community 11 - "_build_single"
-Cohesion: 0.23
-Nodes (3): _build_single(), _rotate_sym6(), _RotatedBase
-
-### Community 12 - "run_simulation"
-Cohesion: 0.14
-Nodes (5): _clamped_left_cubic_deriv_batch(), CompositePotentialGPU, _natural_cubic_deriv_batch(), _regularize_deriv(), _setup_cubic2d_nodes()
+Nodes (6): _clamped_left_cubic_deriv_batch(), _determine_asympt_cylspline(), _natural_cubic_deriv_batch(), _regularize_deriv(), _setup_cubic2d_nodes(), _sph_harm_agama()
 
 ### Community 13 - "generate_stream_coords"
 Cohesion: 0.26
 Nodes (4): generate_stream_coords(), _build_R_s(), _cost(), TestGenerateStreamCoords
 
 ### Community 14 - "_AnalyticBase"
-Cohesion: 0.16
-Nodes (7): _check(), _run_without_cupy(), test_analytic_potentials_module_imports_without_cupy(), test_cpu_only_helpers_still_work_without_cupy(), test_cupy_flag_matches_reality(), test_gpu_paths_raise_clear_import_error_without_cupy(), test_package_imports_without_cupy()
+Cohesion: 0.15
+Nodes (8): _check(), _run_without_cupy(), test_analytic_potentials_module_imports_without_cupy(), test_cpu_only_helpers_still_work_without_cupy(), test_cupy_flag_matches_reality(), test_gpu_paths_raise_clear_import_error_without_cupy(), test_multipole_fit_raises_clear_import_error_without_cupy(), test_package_imports_without_cupy()
 
 ### Community 15 - "tree_gravity_gpu"
 Cohesion: 0.10
 Nodes (19): _apply_modifiers(), euler_matrix(), _rot_z(), RotatingPotentialGPU, TiltedPotentialGPU, Modifiers, _pair(), _pts() (+11 more)
 
-### Community 17 - "tempfile"
-Cohesion: 0.19
-Nodes (5): _plummer_ic(), _read_schedule(), _run_both(), test_snapshot_steps_schedule_is_shared_formula(), test_tree_matches_direct_snapshot_schedule()
-
 ### Community 18 - "test_phase2_analytic.py"
 Cohesion: 0.09
 Nodes (21): _build_spheroid_direct(), SpheroidPotentialGPU, _rel(), test_composes_with_rotation(), test_density_norm_table(), test_float32_close_to_float64(), test_float32_via_potentialgpu(), test_force_is_smooth_through_a_knot() (+13 more)
 
-### Community 19 - "os"
+### Community 19 - "typing"
 Cohesion: 0.15
 Nodes (6): build_py_with_tree, _build_tree_library(), setup_dummy_data(), test_cpu_integration(), test_environment_summary(), test_gpu_integration()
 
-### Community 20 - "test_analytic_precision.py"
-Cohesion: 0.12
-Nodes (12): NFWPotentialGPU, _nfw_exact(), _rel(), test_dehnen_and_isochrone_large_radius(), test_disk_near_midplane(), test_float32_close_to_float64(), test_force_and_deriv_signs(), test_invalid_precision() (+4 more)
-
-### Community 21 - "CellData"
-Cohesion: 0.08
-Nodes (19): buildOctant(), buildOctantBatch(), compute_level_begIdx(), computeBoundingBox(), computeGridAndBlockSize(), extract_eps(), minmax_block(), PendingWork (+11 more)
+### Community 21 - "buildTree.cu"
+Cohesion: 0.06
+Nodes (24): buildOctant(), buildOctantBatch(), compute_level_begIdx(), computeBoundingBox(), computeGridAndBlockSize(), countAtRootNode(), extract_eps(), finalizeParticles() (+16 more)
 
 ### Community 22 - "test_newtons_third_law.py"
 Cohesion: 0.13
 Nodes (19): refine_times(), spline_resample_coefs(), test_agama_spline_matches_scipy_natural_not_the_scipy_default(), test_cylsp_phi_only_resample_keeps_derivatives_none(), test_cylsp_resample_preserves_nodes_exactly(), test_mult_resample_preserves_nodes_exactly(), test_refine_times_factor(), test_refine_times_handles_uneven_spacing() (+11 more)
 
+### Community 23 - "nbody_io.py"
+Cohesion: 0.07
+Nodes (8): _compact_per_particle(), _IOClock, _is_uniform(), _make_times_ns(), ParticleReader, _worker_write_shared(), _worker_write_shared_multi(), TestIsUniform
+
 ### Community 24 - ".radial_power"
 Cohesion: 0.05
-Nodes (49): CylSplineCoefs, stack_coefs(), cylsp3_base(), cylsp3_series(), cylsp3_snaps(), cylsp_base(), cylsp_series(), cylsp_snaps() (+41 more)
+Nodes (55): read_coefs(), stack_coefs(), test_read_coefs_dispatches_to_the_section_aware_parser(), built(), mult_snaps(), _scale_mult(), test_copy_is_deep_cylsp(), test_copy_is_deep_mult() (+47 more)
 
-### Community 25 - "test_phase2_analytic.py"
-Cohesion: 0.15
-Nodes (9): DehnenSphericalPotentialGPU, _frel(), GPUTimer, _hess_fd_check(), _pts(), _pts_king(), _rel(), run_comprehensive_benchmark() (+1 more)
+### Community 25 - "test_fit_multipole.py"
+Cohesion: 0.11
+Nodes (30): fit_multipole_gpu(), _agama_lambdas(), _bad_inputs(), _directions(), _errors(), _fit(), _force_error(), _halo() (+22 more)
 
 ### Community 26 - "`nbody_streams.utils` — Analysis Utilities"
 Cohesion: 0.07
 Nodes (30): Centre finding, `comoving_to_physical` / `physical_to_comoving`, `compute_iterative_boundness` (deprecated), Cosmology and the comoving frame, Density-profile fitting, `empirical_circular_velocity_profile`, `empirical_density_profile`, Empirical radial profiles (+22 more)
 
-### Community 28 - "nbody_io.py"
-Cohesion: 0.12
-Nodes (4): _compact_per_particle(), _make_times_ns(), _worker_write_shared(), _worker_write_shared_multi()
+### Community 28 - "_fit_multipole.py"
+Cohesion: 0.08
+Nodes (19): _agama_mass_unit(), _bspl_derivs(), _bspl_values(), _choose_grid_radii(), _denom(), _find_min(), _fold_natural(), _get_fit_module() (+11 more)
 
 ### Community 31 - "Treecode.h"
-Cohesion: 0.12
-Nodes (7): Treecode<real_t>::computeForces(), Treecode<real_t>::computeMultipoles(), groupByBeg, __device__, Treecode<real_t>::makeGroups(), rtc(), kernelSuccess()
+Cohesion: 0.09
+Nodes (7): Treecode<real_t>::computeForces(), Treecode<real_t>::computeMultipoles(), rtc(), kernelSuccess(), ThrustCachingAllocator, allocated, free_blocks
 
 ### Community 32 - "Treecode"
 Cohesion: 0.03
 Nodes (53): Treecode, build_max_work, BUILD_PENDING_WORK_BYTES, cell_max, d_build_octCounter, d_build_octCounterN, d_build_workCount, d_build_workQueue (+45 more)
 
 ### Community 35 - ".dark"
-Cohesion: 0.13
+Cohesion: 0.12
 Nodes (4): _plummer_like(), TestDebugEnergy, TestOldAPIBackwardCompat, TestRunSimulationCPU
 
 ### Community 36 - "test_coords.py"
-Cohesion: 0.12
+Cohesion: 0.11
 Nodes (7): convert_to_vel_los(), _mock_stream(), test_optimizer_reduces_phi2_objective(), test_progenitor_pinned_for_multiple_streams(), test_progenitor_pinned_to_frame_origin(), test_stream_frame_rotation_is_orthonormal(), TestConvertToVelLos
 
-### Community 37 - "_coefs.py"
-Cohesion: 0.05
-Nodes (18): _check_presence(), _check_stackable(), _check_unique_names(), _CoefTimeAxisMixin, _describe_grid_mismatch(), MultipoleCoefs, _stack_cylspl(), _stack_mult() (+10 more)
+### Community 37 - "_CoefTimeAxisMixin"
+Cohesion: 0.07
+Nodes (11): _as_times(), _check_unique_names(), _CoefTimeAxisMixin, test_cylsp_string_round_trip_per_snapshot_of_series(), test_cylsp_string_round_trip_timeless(), test_radial_power_missing_l_no_time_axis(), test_radial_power_missing_l_with_time_axis(), test_radial_power_shape_no_time_axis() (+3 more)
 
-### Community 38 - "nbody_io.py"
-Cohesion: 0.18
-Nodes (18): _coerce_eps(), tree_gravity_gpu(), _self_gravity(), check_nan_inf(), direct_sum_max_eps(), generate_plummer(), hdr(), rel_err_stats() (+10 more)
+### Community 38 - "test_small_n.py"
+Cohesion: 0.20
+Nodes (3): small_n_results(), test_treegpu_bad_n_raises(), test_zero_particles_returns_empty()
 
-### Community 39 - "run_nbody_gpu"
-Cohesion: 0.18
-Nodes (7): _direct_forces_gpu_soa(), _is_gpu_potential(), run_nbody_gpu(), _accelerations(), _cluster(), test_run_nbody_gpu_precisions_agree(), test_soa_hot_path_matches_public()
+### Community 39 - "TestLoadPotentialGPU"
+Cohesion: 0.10
+Nodes (12): _direct_forces_gpu_soa(), _fused(), _is_gpu_potential(), run_nbody_gpu(), _accelerations(), _cluster(), test_run_nbody_gpu_precisions_agree(), test_soa_hot_path_matches_public() (+4 more)
 
 ### Community 40 - "`nbody_streams.agama_helper`"
 Cohesion: 0.14
@@ -426,95 +429,83 @@ Nodes (14): Center parameter, Contents, `create_snapshot_dict(pos_dark, mass_dar
 Cohesion: 0.04
 Nodes (45): [1.0.0] - 2025-XX-XX, [1.1.0] - 2026-02-08, [1.2.0] - 2026-02-14, [1.3.0] - 2026-02-24, [2.0.0] - 2026-02-28, [2.1.0] - 2026-03-07, [2.2.0] - 2026-03-24, [2.3.0] - 2026-05-12 (+37 more)
 
-### Community 42 - "test_multi_species.py"
-Cohesion: 0.07
-Nodes (27): center_acceleration(), center_acceleration_table(), create_fire_evolving_ini(), read_center_splines(), read_rotation(), _spline_block(), write_center_acceleration(), write_center_splines() (+19 more)
+### Community 42 - "_fire.py"
+Cohesion: 0.06
+Nodes (31): center_acceleration(), center_acceleration_table(), create_fire_evolving_ini(), read_center_splines(), read_rotation(), read_snapshot_times(), _spline_block(), write_center_acceleration() (+23 more)
 
 ### Community 43 - "Species"
-Cohesion: 0.12
-Nodes (7): run_simulation(), _build_particle_arrays(), Species, _split_by_species(), TestBuildParticleArrays, TestSpeciesDataclass, TestSplitBySpecies
+Cohesion: 0.06
+Nodes (11): run_simulation(), _build_particle_arrays(), _emit_performance_warnings(), PerformanceWarning, Species, _split_by_species(), _validate_species(), TestBuildParticleArrays (+3 more)
 
-### Community 44 - "run.py"
-Cohesion: 0.20
-Nodes (4): _compute_accelerations_cpu(), _compute_accelerations_tree(), place_on_orbit(), run_nbody_cpu()
+### Community 44 - "MultipoleCoefs"
+Cohesion: 0.08
+Nodes (17): MultipoleCoefs, _read_auto_snapshot(), read_mult_coefs(), _read_mult_snapshot(), _filter_fn(), Coefficient objects — one snapshot or a whole time series, Fitting a Multipole on the GPU - `fit_multipole_gpu`, Manipulating (+9 more)
 
-### Community 45 - "_spheroid.py"
-Cohesion: 0.18
-Nodes (7): _dpsi_table(), _gl_nodes(), _int_slope(), _ln_grid_integral(), _mass_integral(), _profile_np(), _time_param()
+### Community 45 - "math"
+Cohesion: 0.13
+Nodes (8): _AgamaTimeSpline, _dpsi_table(), _gl_nodes(), _int_slope(), _ln_grid_integral(), _mass_integral(), _profile_np(), _time_param()
 
-### Community 46 - "test_restart_files.py"
-Cohesion: 0.23
-Nodes (10): make_plummer_sphere(), _ic(), _run(), test_continue_run_matches_straight_run(), test_restart_mass_softening_compaction(), test_restart_off(), test_restart_on(), test_run_nbody_cpu_defaults() (+2 more)
+### Community 46 - "_coefs.py"
+Cohesion: 0.09
+Nodes (14): _as_existing_path(), _check_presence(), _check_stackable(), _describe_grid_mismatch(), generate_lmax_pairs(), _is_source_sequence(), _read_cylspl_snapshot(), _reject_group_name() (+6 more)
 
 ### Community 47 - "_random_xv"
 Cohesion: 0.10
 Nodes (24): accumulate(), direct_sum(), reduce_split(), ReduceAcc, ReduceAcc<float, true>, Tile, Tile<float, true>, __forceinline__ (+16 more)
 
-### Community 48 - "MultipolePotentialGPU"
-Cohesion: 0.09
-Nodes (6): MultipolePotentialGPU, make_axisym(), make_halo(), test_correctness(), test_speedup(), timeit()
-
 ### Community 49 - "r"""Fit a spheroid (Zhao / generalised double-power-law) density profile.      I"
 Cohesion: 0.06
-Nodes (32): countAtRootNode(), Box, centre, __device__, hsize, __forceinline__ Box<T> ChildBox(), __forceinline__ int Particle4<double>::get_idx(), __forceinline__ int Particle4<double>::get_oct() (+24 more)
+Nodes (33): `convert_vectors`, Box, centre, __device__, hsize, __forceinline__ Box<T> ChildBox(), __forceinline__ int Particle4<double>::get_idx(), __forceinline__ int Particle4<double>::get_oct() (+25 more)
 
-### Community 50 - "Particle4"
-Cohesion: 0.14
-Nodes (11): direct_source(), _choose_split(), _get_kernel(), _split_launch_info(), _eval(), _system(), test_auto_split_large_n_is_unsplit(), test_auto_split_rule() (+3 more)
-
-### Community 51 - "UniformAccelerationGPU"
-Cohesion: 0.20
-Nodes (3): UniformAccelerationGPU, test_uniform_acceleration_float32(), test_constant_form()
+### Community 51 - "test_multipole_edges.py"
+Cohesion: 0.16
+Nodes (15): _asymptotes(), _central_coefs(), _power_law_coefs(), _direct_sum(), _points(), _regions(), test_central_fit_of_a_cored_and_a_cusped_profile(), test_float32_keeps_its_accuracy_in_every_region() (+7 more)
 
 ### Community 52 - "treewalk_warp"
-Cohesion: 0.20
-Nodes (10): approxAcc(), directAcc(), __forceinline__ typename vec<4,real_t>::type add_acc(), ringAddr(), split_node_grav_impbh(), treewalk(), treewalk_warp(), GroupData (+2 more)
+Cohesion: 0.19
+Nodes (11): approxAcc(), directAcc(), __forceinline__ typename vec<4,real_t>::type add_acc(), ringAddr(), split_node_grav_impbh(), treewalk(), treewalk_warp(), emit() (+3 more)
 
 ### Community 53 - "treeGPU_interface.cu"
 Cohesion: 0.13
 Nodes (25): check_particle4(), k_extract_unsorted(), k_load_pos_mass(), k_load_pos_mass_eps(), real_t, Res, w, x (+17 more)
 
 ### Community 54 - "Ellipsoidal radius and particle selection (numba-accelerated).      Computes the"
+Cohesion: 0.06
+Nodes (18): cuda_alive(), _find_cudart(), get_memory_fraction(), _gpu_ptr(), _ResInteractions, set_memory_fraction(), generate_plummer(), time_helper_api() (+10 more)
+
+### Community 55 - "nbody_io.py"
 Cohesion: 0.08
-Nodes (12): cuda_alive(), _find_cudart(), get_memory_fraction(), _gpu_ptr(), _ResInteractions, set_memory_fraction(), generate_plummer(), time_helper_api() (+4 more)
+Nodes (20): _expand_per_particle(), _load_restart(), _save_restart(), _update_snapshot_times(), _compute_accelerations_cpu(), _compute_accelerations_tree(), make_plummer_sphere(), place_on_orbit() (+12 more)
 
-### Community 55 - "_save_restart"
-Cohesion: 0.16
-Nodes (7): _expand_per_particle(), _load_restart(), _save_restart(), _update_snapshot_times(), _save_restart_now(), f(), TestRestartFileSpecies
-
-### Community 56 - "host_mem"
-Cohesion: 0.23
-Nodes (5): ~cuda_mem(), host_mem, ~host_mem(), n, ptr
+### Community 56 - "cuda_mem"
+Cohesion: 0.08
+Nodes (11): cuda_mem, ~cuda_mem(), n, ptr, host_mem, ~host_mem(), n, ptr (+3 more)
 
 ### Community 57 - "Generate num_pts points on a sphere using the Fibonacci spiral.      Points are"
 Cohesion: 0.08
-Nodes (20): test_hubble_term_scales_with_a_h(), test_table_matches_the_closed_form(), _aH(), comoving_to_physical(), FlatLCDM, physical_to_comoving(), test_a_double_dot_matches_finite_difference(), test_exactly_one_argument_is_enforced() (+12 more)
+Nodes (18): _aH(), comoving_to_physical(), FlatLCDM, physical_to_comoving(), test_a_double_dot_matches_finite_difference(), test_exactly_one_argument_is_enforced(), test_fit_recovers_parameters(), test_fit_rejects_bad_input() (+10 more)
 
 ### Community 58 - "Implementation internals"
 Cohesion: 0.08
 Nodes (25): Availability flag, Build system details, Building the shared library, ctypes interface (`_force.py`), `cuda_alive`, Data structures, `G_DEFAULT`, GPU memory layout (+17 more)
 
-### Community 59 - "load_agama_potential"
-Cohesion: 0.06
-Nodes (18): load_agama_potential(), `load_agama_potential` / `load_agama_evolving_potential` with `gpu=True`, _pts(), _rel_force(), _rel_phi(), TestDiskGPUAccuracy, TestKingGPUAccuracy, TestLoadEvolvingGPU (+10 more)
+### Community 59 - "_pts"
+Cohesion: 0.05
+Nodes (11): load_agama_potential(), PotentialGPU(), _pts(), _rel_force(), _rel_phi(), TestDiskGPUAccuracy, TestKingGPUAccuracy, TestLoadEvolvingGPU (+3 more)
 
 ### Community 60 - "computeMultipoles.cu"
-Cohesion: 0.17
-Nodes (12): buildOctreeHost(), collect_leaves(), get_cell_levels(), shuffle_cells(), Treecode<real_t>::buildTree(), nodeMultipoles(), cellGroups(), emit() (+4 more)
+Cohesion: 0.20
+Nodes (11): buildOctreeHost(), collect_leaves(), shuffle_cells(), sortLeafParticles(), Treecode<real_t>::buildTree(), nodeMultipoles(), cellGroups(), CellData (+3 more)
 
 ### Community 61 - "TreeGPU"
-Cohesion: 0.09
-Nodes (15): read_cylspl_coefs(), test_agama_reload_matches_the_source_file(), test_derivative_sections_are_omitted_when_absent(), test_mismatched_derivative_section_raises(), test_phi_is_not_dphi_dz(), test_phi_matches_the_phi_section_of_the_raw_file(), test_single_section_file_is_unchanged(), test_single_section_round_trip_is_byte_identical() (+7 more)
-
-### Community 62 - "test_chandrasekhar.py"
-Cohesion: 0.19
-Nodes (5): _force_extra(), _sigma_scalar(), _get_sigma(), _shrinking_sphere_com(), TestShrinkingSphereCom
+Cohesion: 0.08
+Nodes (19): _add_negative_m(), read_cylspl_coefs(), load_fire_pot(), _prepare_cylspl(), _prepare_mult(), test_agama_reload_matches_the_source_file(), test_derivative_sections_are_omitted_when_absent(), test_mismatched_derivative_section_raises() (+11 more)
 
 ### Community 63 - "Particle4"
 Cohesion: 0.12
-Nodes (8): finalizeParticles(), addMonopole(), addQuadrupole(), leafMultipoles(), storeCell(), Particle4, __device__, packed_data
+Nodes (7): addMonopole(), addQuadrupole(), leafMultipoles(), storeCell(), Particle4, __device__, packed_data
 
-### Community 64 - "run_simulation"
+### Community 64 - "RotatingPotentialGPU"
 Cohesion: 0.17
 Nodes (12): Backend-specific kwargs, Dynamical friction kwargs, Example: GPU tree backend, Example: multi-species dark matter + stars, Example: single species, Example: with Chandrasekhar dynamical friction, Example: with external Agama potential, Parameters (+4 more)
 
@@ -527,36 +518,40 @@ Cohesion: 0.18
 Nodes (11): Coefficient time axis, `column(l, m) -> int`  (Multipole only), `copy() -> MultipoleCoefs \| CylSplineCoefs`, Introspection properties, Methods (both classes unless noted), Module-level: `stack_coefs(items, times) -> MultipoleCoefs | CylSplineCoefs`, `radial_power` / `total_power` with a time axis, `snapshot(i) -> MultipoleCoefs \| CylSplineCoefs`  (alias: `obj[i]`) (+3 more)
 
 ### Community 67 - "make_df_force_extra"
-Cohesion: 0.12
-Nodes (4): make_df_force_extra(), _nfw_potential(), TestMakeDfForceExtra, TestSigmaLocalCircular
+Cohesion: 0.14
+Nodes (3): make_df_force_extra(), _nfw_potential(), TestMakeDfForceExtra
 
-### Community 68 - "test_viz.py"
-Cohesion: 0.21
-Nodes (3): _close_figures(), orbit_data(), random_particles()
+### Community 68 - "ScaledPotentialGPU"
+Cohesion: 0.15
+Nodes (6): _aggregate_data_chunk(), plot_mollweide(), _close_figures(), orbit_data(), random_particles(), TestPlotMollweide
 
 ### Community 69 - "computeMultipoles.cu"
-Cohesion: 0.11
-Nodes (19): _cpu_build(), _cpu_build_obj(), _build_cylspline_data(), _build_multipole_data(), _determine_asympt_cylspline(), _sph_harm_agama_vect(), Known gotchas, _extra_terms() (+11 more)
+Cohesion: 0.17
+Nodes (12): _sph_harm_agama_vect(), _extra_terms(), _region(), _rel(), test_axis_is_limit_along_x(), test_grid_nodes_and_midpoints(), test_off_grid_derivatives_consistent(), test_off_grid_is_agama_plus_kept_terms() (+4 more)
 
-### Community 70 - "EvolvingPotentialGPU"
+### Community 70 - "ShiftedPotentialGPU"
 Cohesion: 0.11
-Nodes (13): EvolvingPotentialGPU, _lerp(), Accuracy, AGAMA_GPU, API, Composite types, CylSpl BFE - `CylSplinePotentialGPU`, File layout (+5 more)
+Nodes (13): ShiftedPotentialGPU, Accuracy, AGAMA_GPU, API, Composite types, CylSpl BFE - `CylSplinePotentialGPU`, File layout, `load_agama_potential` / `load_agama_evolving_potential` with `gpu=True` (+5 more)
+
+### Community 71 - "test_chandrasekhar.py"
+Cohesion: 0.13
+Nodes (8): _is_gpu_potential(), _force_extra(), _sigma_scalar(), _get_sigma(), _sigma_local_circular(), _to_numpy(), TestSigmaLocalCircular, TestToNumpy
 
 ### Community 72 - "transforms.py"
 Cohesion: 0.17
 Nodes (10): _as_3vec(), _cart_to_cyl(), _cart_to_sph(), _cyl_to_cart(), _cyl_to_sph(), _propagate_nans(), _rotation_cart_to_cyl(), _rotation_cart_to_sph() (+2 more)
 
-### Community 73 - "test_chandrasekhar.py"
-Cohesion: 0.07
-Nodes (9): compute_sigma_r(), _is_gpu_potential(), _jeans_sigma_r(), _sigma_local_circular(), _to_numpy(), _isothermal_potential(), TestComputeSigmaR, TestOrbitDecay (+1 more)
+### Community 73 - "compute_sigma_r"
+Cohesion: 0.09
+Nodes (5): compute_sigma_r(), _jeans_sigma_r(), _isothermal_potential(), TestComputeSigmaR, TestOrbitDecay
 
-### Community 74 - "_spheroid.py"
-Cohesion: 0.21
-Nodes (15): _as_agama_scale(), _pts(), _rel(), _scale_ampl_table(), _scale_table(), test_center_hermite_seven_column(), test_center_regression_not_a_knot_would_fail(), test_center_spline_matches_agama_spline() (+7 more)
+### Community 74 - "agama"
+Cohesion: 0.09
+Nodes (28): ScaledPotentialGPU, _make_from_agama(), _make_from_coef_file(), _pts(), _rel_force(), _rel_phi(), _rel_scalar(), run_precomputed_benchmark() (+20 more)
 
 ### Community 75 - "main.py"
-Cohesion: 0.05
-Nodes (36): _calculate_particle_distances_sq(), _calculate_Rsphall_and_extract(), compute_iterative_boundness(), _compute_weighted_structure_tensor(), _density_peak_center(), empirical_circular_velocity_profile(), empirical_density_profile(), empirical_velocity_anisotropy_profile() (+28 more)
+Cohesion: 0.04
+Nodes (44): _calculate_particle_distances_sq(), _calculate_Rsphall_and_extract(), compute_iterative_boundness(), _compute_weighted_structure_tensor(), _density_peak_center(), empirical_circular_velocity_profile(), empirical_density_profile(), empirical_velocity_anisotropy_profile() (+36 more)
 
 ### Community 76 - "vec<4,float>"
 Cohesion: 0.22
@@ -566,9 +561,13 @@ Nodes (9): Coefficient dataclasses, `CylSplineCoefs`, `MultipoleCoefs`, `radial_
 Cohesion: 0.14
 Nodes (3): plot_density(), __init__(), TestPlotDensity
 
-### Community 78 - "test_recentre.py"
-Cohesion: 0.11
-Nodes (14): _coerce(), _is_potential_ini(), _load_potential_ini(), _dirs(), pots(), _rel(), test_force_on_axis(), test_hessian_and_density_stay_float64() (+6 more)
+### Community 78 - "test_multipole_precision.py"
+Cohesion: 0.17
+Nodes (11): _dirs(), pots(), _rel(), test_force_on_axis(), test_hessian_and_density_stay_float64(), test_ini_components_get_precision(), test_invalid_precision(), test_load_agama_potential_precision() (+3 more)
+
+### Community 79 - "CylSplinePotentialGPU"
+Cohesion: 0.16
+Nodes (3): CylSplinePotentialGPU, _get_cylspl_kernel(), _prep_xyz()
 
 ### Community 80 - "Writers and materialization"
 Cohesion: 0.29
@@ -577,6 +576,10 @@ Nodes (7): `materialize_potential(*, center=None, interp_linear=True, gpu=False)
 ### Community 81 - "run_nbody_gpu"
 Cohesion: 0.15
 Nodes (4): _error(), _MissingCuPy, _deferred(), _MissingKernel
+
+### Community 82 - "CylSplineCoefs"
+Cohesion: 0.13
+Nodes (12): CylSplineCoefs, cylsp3_base(), cylsp3_series(), cylsp3_snaps(), cylsp_base(), cylsp_series(), cylsp_snaps(), _scale_cylsp() (+4 more)
 
 ### Community 83 - "GPU potential evaluation (PotentialGPU)"
 Cohesion: 0.18
@@ -598,21 +601,21 @@ Nodes (15): buildOctantBody(), addBoxSize(), atomicAdd_double(), __forceinline__
 Cohesion: 0.40
 Nodes (5): 1 — Fit and save coefficient files, 2 — Pack text files into HDF5, 3 — Inspect and modify coefficients, 4 — Load Agama potential, Quick-start workflow
 
-### Community 88 - "test_recentre.py"
+### Community 88 - "MultipoleCoefs"
 Cohesion: 0.15
 Nodes (11): estimate_centre(), _gpu_centre(), _gpu_sub_cast(), _gpu_sub_cast_soa(), to_float32_relative(), to_float32_relative_soa(), _cluster(), _p99() (+3 more)
 
-### Community 89 - "agama_helper/__init__.py"
-Cohesion: 0.05
-Nodes (37): _add_negative_m(), _as_existing_path(), _as_times(), _detect_expansion_type(), generate_lmax_pairs(), _is_source_sequence(), _read_auto_snapshot(), _read_cylspl_snapshot() (+29 more)
+### Community 89 - "load_agama_evolving_potential"
+Cohesion: 0.09
+Nodes (17): _detect_expansion_type(), _cleanup_tmp_file(), _extract_int_from_group(), _get_fast_tmp_dir(), _resolve_center(), _resolve_coef_string(), _write_tmp_coef(), load_agama_evolving_potential() (+9 more)
 
 ### Community 91 - "TreeGPU"
-Cohesion: 0.09
-Nodes (10): _max_n(), TreeGPU, _free(), _positions(), test_guard_model_covers_measured_footprint(), test_guard_rejects_too_many_particles(), test_memory_fraction(), test_realistic_trees_fit_initial_capacity() (+2 more)
+Cohesion: 0.08
+Nodes (13): Benchmarks, _max_n(), TreeGPU, run_nbody_gpu_tree(), _ext_acc(), _is_gpu_potential(), test_integrator_galilean_invariance(), _free() (+5 more)
 
-### Community 92 - "read_coefs"
-Cohesion: 0.10
-Nodes (18): read_coefs(), Requirements, test_read_coefs_dispatches_to_the_section_aware_parser(), test_cylsp_three_section_series_h5_round_trip(), test_evolving_ini_round_trip_times_come_from_file(), test_group_name_accepts_any_ordered_container(), test_h5_explicit_group_name_ordering(), test_h5_explicit_group_name_pairs_stored_times_correctly() (+10 more)
+### Community 92 - ".from_file"
+Cohesion: 0.29
+Nodes (3): pots(), pots(), test_invalid_precision()
 
 ### Community 93 - "Quadrupole"
 Cohesion: 0.17
@@ -626,49 +629,45 @@ Nodes (9): dvec3, fvec3, maxeach(), mineach(), operator <<(), vector3, x, y (+1 
 Cohesion: 0.50
 Nodes (4): `create_evolving_ini(times, coef_paths, output_path, interp_linear=True) -> str`, `load_agama_evolving_potential(source, times=None, *, group_names=None, dataset_name="coefs", center=None, interp_linear=True, keep_lm_mult=None, keep_m_cylspl=None, include_negative_m=True, gpu=False)`, `load_agama_potential(source, group_name="snap_000", dataset_name="coefs", center=None, keep_lm_mult=None, keep_m_cylspl=None, include_negative_m=True, gpu=False)`, Loading Agama potentials
 
-### Community 96 - "test_phase1_multipole.py"
-Cohesion: 0.29
-Nodes (11): _make_from_agama(), _make_from_coef_file(), _pts(), _rel_force(), _rel_phi(), _rel_scalar(), run_precomputed_benchmark(), run_speedup_benchmark() (+3 more)
+### Community 96 - "OrbDesc"
+Cohesion: 0.17
+Nodes (18): orb_leaf(), orb_pot_eval(), orb_spheroid(), orb_spline(), orb_u64, OrbDesc, D, I (+10 more)
 
-### Community 97 - "nbody_streams/__init__.py"
-Cohesion: 0.09
-Nodes (7): Benchmarks, get_gpu_info(), PerformanceWarning, run_nbody_gpu_tree(), _ext_acc(), _is_gpu_potential(), test_integrator_galilean_invariance()
+### Community 97 - "fields.py"
+Cohesion: 0.08
+Nodes (22): direct_source(), _choose_split(), _compute_forces_cpu(), compute_nbody_forces_cpu(), compute_nbody_potential_cpu(), compute_nbody_potential_gpu(), _compute_potential_cpu(), _get_force_kernel() (+14 more)
 
 ### Community 98 - "index.md"
 Cohesion: 0.21
 Nodes (8): Quick start guide, Documentation, Example notebooks, How to cite, Installation, License, Performance, Quick start
 
 ### Community 99 - "plots.py"
-Cohesion: 0.11
-Nodes (7): _aggregate_data_chunk(), _extract_particles_at_step(), _gauss_filter_surf_dens(), _generate_ticks(), plot_mollweide(), plot_stream_sky(), TestPlotMollweide
+Cohesion: 0.14
+Nodes (4): _extract_particles_at_step(), _gauss_filter_surf_dens(), _generate_ticks(), plot_stream_sky()
 
 ### Community 100 - "Quick start"
 Cohesion: 0.15
 Nodes (13): Choosing a backend, Core package, CPU fallback (no GPU required), GPU support (CuPy), GPU tree code, Hello world: Plummer sphere self-gravity, Installation, Next steps (+5 more)
 
-### Community 101 - "ThrustCachingAllocator"
-Cohesion: 0.25
-Nodes (3): ThrustCachingAllocator, allocated, free_blocks
-
-### Community 103 - "convert_vectors"
-Cohesion: 0.20
-Nodes (4): `convert_vectors`, convert_vectors(), vec, TestConvertVectors
+### Community 102 - "OrbDPRKN8"
+Cohesion: 0.11
+Nodes (16): OrbDPRKN8, accRel, d4, d5, h, j1, k1, nbad (+8 more)
 
 ### Community 105 - "_cylspl_potential_kernel.cu"
 Cohesion: 0.13
 Nodes (26): bicubic_patch(), binSearch_device(), cyl_hess_to_cart(), CylCell, hR, hz, ihR, ihz (+18 more)
 
-### Community 106 - "AGAMA_GPU — Development Notes"
-Cohesion: 0.20
-Nodes (9): AGAMA_GPU — Development Notes, Architecture decisions, File layout, Kernel design, Non-uniform grid resampling, Numerical precision, Outer extrapolation, Performance (+1 more)
+### Community 106 - "test_phase3_cylspline.py"
+Cohesion: 0.35
+Nodes (8): _pts(), _rel_deriv(), _rel_force(), _rel_phi(), test_accuracy(), test_mmax_sweep(), test_speedup(), _time_fn()
 
 ### Community 107 - "test_phase3_cylspline.py"
-Cohesion: 0.12
-Nodes (21): _read_accel_table(), _acc_table(), _acc_table_jumpy(), _pts(), _rel(), test_agama_object_conversion_rejected(), test_bad_shape_rejected(), test_composite_with_nfw() (+13 more)
+Cohesion: 0.08
+Nodes (24): _read_accel_table(), UniformAccelerationGPU, test_uniform_acceleration_float32(), _acc_table(), _acc_table_jumpy(), _pts(), _rel(), test_agama_object_conversion_rejected() (+16 more)
 
-### Community 108 - "cuda_mem"
-Cohesion: 0.20
-Nodes (3): cuda_mem, n, ptr
+### Community 112 - "mfit_angular"
+Cohesion: 0.15
+Nodes (13): mfit_accumulate(), mfit_angular, cp, ct, sp, st, u, w (+5 more)
 
 ### Community 113 - "Public API"
 Cohesion: 0.25
@@ -679,14 +678,14 @@ Cohesion: 0.22
 Nodes (9): `center_acceleration(center_splines, rotation, cosmo, t_range=None, n_samples=1201, gpu=False)`, `center_acceleration_table(...) -> ndarray (n_samples, 4)`, Comoving host frame, End-to-end, Gotchas: units and end knots, `read_center_splines(file_pattern) -> list[BSpline]`, `read_rotation(sim_dir, nsnap=600, spl=True, subdir="potential/10kpc") -> ndarray`, `write_center_acceleration(path, center_splines, rotation, cosmo, t_range=None, n_samples=1201, ini=True) -> str` (+1 more)
 
 ### Community 115 - "_multipole_potential_kernel.cu"
-Cohesion: 0.36
-Nodes (9): multipole_density_kernel(), multipole_eval_device(), multipole_force_kernel(), multipole_force_kernel_f32(), multipole_hess_kernel(), multipole_potential_kernel(), multipole_potential_kernel_f32(), quintic_eval() (+1 more)
+Cohesion: 0.14
+Nodes (22): multipole_asym_term(), multipole_density_kernel(), multipole_eval_beyond(), multipole_eval_device(), multipole_eval_impl(), multipole_force_kernel(), multipole_force_kernel_f32(), multipole_hess_kernel() (+14 more)
 
 ### Community 116 - "_potential.py"
-Cohesion: 0.07
-Nodes (16): require_cupy(), _build_dehnen_gpu(), _build_disk_gpu(), _build_spheroid_gpu(), _compute_invPhi0(), _compute_outer_extrap(), _get_cylspl_kernel(), _get_cylspl_module() (+8 more)
+Cohesion: 0.06
+Nodes (18): _build_dehnen_gpu(), _build_disk_gpu(), _build_king_gpu(), _build_single(), _build_spheroid_gpu(), _coerce(), CompositePotentialGPU, _get_analytic_map() (+10 more)
 
-### Community 117 - "double_power_law_density"
+### Community 117 - "fit_double_spheroid_profile"
 Cohesion: 0.47
 Nodes (5): double_power_law_density(), _base(), _integrand(), rho(), objective()
 
@@ -694,21 +693,17 @@ Nodes (5): double_power_law_density(), _base(), _integrand(), rho(), objective()
 Cohesion: 0.22
 Nodes (8): CUPY_CACHE_DIR, MPLCONFIGDIR, NUMBA_CACHE_DIR, PYTHONDONTWRITEBYTECODE, PYTHONPATH, tillicum_job.sh script, TMPDIR, XDG_CACHE_HOME
 
-### Community 122 - "cutil.h"
-Cohesion: 0.33
-Nodes (3): CUTBoolean, CUTFalse, CUTTrue
-
-### Community 123 - "test_tree.py"
-Cohesion: 0.29
-Nodes (5): error_report(), generate_plummer(), test_accuracy(), test_performance(), test_sanity()
-
 ### Community 124 - "run_nbody_gpu"
 Cohesion: 0.18
 Nodes (11): Constants, Contents, Example: direct method with specific kernel, Example: tree method, make_plummer_sphere, Method selection guidance, `nbody_streams.run`, Parameters (+3 more)
 
-### Community 125 - "timing_sweep.py"
-Cohesion: 0.07
-Nodes (20): child(), poll(), sample(), used(), main(), crossover(), load(), main() (+12 more)
+### Community 125 - "json"
+Cohesion: 0.43
+Nodes (3): crossover(), load(), main()
+
+### Community 128 - "_Basis"
+Cohesion: 0.19
+Nodes (3): _Basis, _basis_for(), _gl()
 
 ### Community 129 - "nbody_streams — Documentation"
 Cohesion: 0.67
@@ -726,13 +721,61 @@ Nodes (25): compute_nbody_forces_cpu, compute_nbody_forces_gpu, compute_nbody_po
 Cohesion: 0.20
 Nodes (10): `extract_orbits`, HDF5 snapshot format, Internal I/O functions, `_load_restart`, `nbody_streams.nbody_io` — HDF5 Snapshot I/O, `ParticleReader`, `read_snapshot`, `_save_restart` (+2 more)
 
-### Community 270 - "run_restricted_nbody"
-Cohesion: 0.10
-Nodes (10): _agama_orbit(), _compute_vel_disp_from_Potential(), _create_perturber_potential(), _dynamical_friction_acceleration(), _find_prog_pot_Nparticles(), _get_prog_GalaxyModel(), _integrate_orbit_with_dynamical_friction(), equations_of_motion() (+2 more)
+### Community 178 - "TestAgamaOrbitCompat"
+Cohesion: 0.13
+Nodes (4): pot_host(), TestAgamaOrbitCompat, orbit(), run()
 
-### Community 289 - ".dark"
-Cohesion: 0.10
-Nodes (8): _save_snapshot(), _validate_species(), _save_snap_now(), _random_xv(), TestParticleReaderMultiSpecies, TestRunSimulationValidation, TestSmartSnapshotIO, TestValidateSpecies
+### Community 197 - "_find_asymptote"
+Cohesion: 0.15
+Nodes (4): _find_asymptote(), _find_root(), _potential_from_density(), _SplineApproxFit
+
+### Community 200 - "OrbSys"
+Cohesion: 0.28
+Nodes (7): orb_acc(), orb_eval6(), orb_init_step(), OrbSys, C, neval, Omega
+
+### Community 202 - "require_cupy"
+Cohesion: 0.20
+Nodes (7): require_cupy(), _get_module(), _n_threads(), _orbit_impl(), _probe(), _get_cylspl_module(), _get_module()
+
+### Community 203 - "OrbDOP853"
+Cohesion: 0.17
+Nodes (10): OrbDOP853, accRel, h, k1, nbad, next, prev, preverr (+2 more)
+
+### Community 204 - "_orbit_kernel.cu"
+Cohesion: 0.35
+Nodes (9): orb_bound(), orb_finite(), orb_knot(), orb_rotate(), orb_run(), orb_store(), orb_tfind(), orbit_dop853() (+1 more)
+
+### Community 206 - "test_overflow.py"
+Cohesion: 0.28
+Nodes (3): overflow_results(), _run_child(), test_overflow_note_when_verbose()
+
+### Community 207 - "subprocess"
+Cohesion: 0.39
+Nodes (5): child(), poll(), sample(), used(), main()
+
+### Community 208 - "timing_sweep.py"
+Cohesion: 0.39
+Nodes (4): device_info(), main(), make_call(), plummer()
+
+### Community 210 - "OrbFrame"
+Cohesion: 0.25
+Nodes (8): OrbFrame, alpha, cur, end, first, M, w, x
+
+### Community 212 - "nbody_streams/__init__.py"
+Cohesion: 0.14
+Nodes (3): get_gpu_info(), _newtons_third_law(), test_all_precisions()
+
+### Community 213 - "test_particle_sums_match_numpy"
+Cohesion: 0.33
+Nodes (3): _reference_basis(), _reference_harmonics(), test_particle_sums_match_numpy()
+
+### Community 270 - "_common.py"
+Cohesion: 0.15
+Nodes (8): _agama_orbit(), _compute_vel_disp_from_Potential(), _create_perturber_potential(), _dynamical_friction_acceleration(), _find_prog_pot_Nparticles(), _get_prog_GalaxyModel(), _integrate_orbit_with_dynamical_friction(), equations_of_motion()
+
+### Community 289 - "test_multi_species.py"
+Cohesion: 0.15
+Nodes (6): _save_snapshot(), _save_snap_now(), _random_xv(), TestRunSimulationValidation, TestSmartSnapshotIO, TestValidateSpecies
 
 ### Community 290 - "Reading API"
 Cohesion: 0.67
@@ -747,19 +790,19 @@ Cohesion: 0.29
 Nodes (6): Colours (theme-proof), Construction, Coordinates, Files, History, nbody_streams logo spec
 
 ### Community 296 - "_analytic_potentials.py"
-Cohesion: 0.09
-Nodes (10): DiskAnsatzPotentialGPU, HernquistPotentialGPU, IsochronePotentialGPU, LogHaloPotentialGPU, MiyamotoNagaiPotentialGPU, PlummerPotentialGPU, _precision_dtype(), _build_king_gpu() (+2 more)
+Cohesion: 0.05
+Nodes (29): DehnenSphericalPotentialGPU, DiskAnsatzPotentialGPU, HernquistPotentialGPU, IsochronePotentialGPU, LogHaloPotentialGPU, _make_kernels(), MiyamotoNagaiPotentialGPU, NFWPotentialGPU (+21 more)
 
 ### Community 297 - "BuildCounters"
 Cohesion: 0.29
 Nodes (7): BuildCounters, nbodies_leaf, ncells, nleaves, nlevels, nnodes, overflow
 
-### Community 299 - "test_cylspline_precision.py"
-Cohesion: 0.27
-Nodes (8): pots(), _pts(), _rel(), test_hessian_and_density_stay_float64(), test_invalid_precision(), test_pointwise(), test_routing(), test_tidal_difference()
+### Community 299 - "agama_helper/__init__.py"
+Cohesion: 0.09
+Nodes (16): read_coef_string(), write_coef_to_h5(), write_snapshot_coefs_to_h5(), orbit(), Orbit integration — `orbit`, _pts(), _rel(), test_hessian_and_density_stay_float64() (+8 more)
 
 ### Community 302 - "__init__.py"
-Cohesion: 0.16
+Cohesion: 0.17
 Nodes (9): `convert_coords`, `convert_to_vel_los`, Coordinate conventions, `generate_stream_coords`, `get_observed_stream_coords`, `nbody_streams.coords` — Coordinate Transforms, `to_stream_coords`, get_observed_stream_coords() (+1 more)
 
 ### Community 308 - "Species dataclass"
@@ -767,24 +810,24 @@ Cohesion: 0.11
 Nodes (19): Backend dispatch table, Contents, Definition, Example, make_plummer_sphere, Named constructors, `nbody_streams` — main package, Parameters (+11 more)
 
 ## Knowledge Gaps
-- **235 isolated node(s):** `CUPY_CACHE_DIR`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, `XDG_CACHE_HOME`, `PYTHONDONTWRITEBYTECODE` (+230 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1456 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **133 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **287 isolated node(s):** `CUPY_CACHE_DIR`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, `XDG_CACHE_HOME`, `PYTHONDONTWRITEBYTECODE` (+282 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1603 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **136 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does ``nbody_streams.coords` — Coordinate Transforms` connect `__init__.py` to `index.md`, `generate_stream_coords`, `convert_vectors`?**
-  _High betweenness centrality (0.198) - this node is a cross-community bridge._
+- **Why does ``nbody_streams.coords` — Coordinate Transforms` connect `__init__.py` to `r"""Fit a spheroid (Zhao / generalised double-power-law) density profile.      I`, `index.md`, `generate_stream_coords`?**
+  _High betweenness centrality (0.127) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `PotentialGPU()` (e.g. with `Overview` and `Unified factory  — `PotentialGPU``) actually correct?**
   _`PotentialGPU()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `CUPY_CACHE_DIR`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR` to the rest of the system?**
-  _235 weakly-connected nodes found - possible documentation gaps or missing edges._
+  _287 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `_make_ic` be split into smaller, more focused modules?**
-  _Cohesion score 0.06349206349206349 - nodes in this community are weakly interconnected._
-- **Why does `generate_stream_coords()` connect `generate_stream_coords` to `test_coords.py`, `numpy`, `__init__.py`?**
-  _High betweenness centrality (0.094) - this node is a cross-community bridge._
+  _Cohesion score 0.07402031930333818 - nodes in this community are weakly interconnected._
+- **Why does `generate_stream_coords()` connect `generate_stream_coords` to `test_orbit.py`, `test_coords.py`, `__init__.py`?**
+  _High betweenness centrality (0.069) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `tree_gravity_gpu()` (e.g. with `.close()` and `.theta()`) actually correct?**
   _`tree_gravity_gpu()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Should `sph_kernels.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.09852216748768473 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.10317460317460317 - nodes in this community are weakly interconnected._
