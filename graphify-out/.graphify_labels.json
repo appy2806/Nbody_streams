@@ -30,7 +30,6 @@
   "58": "Implementation internals",
   "60": "computeMultipoles.cu",
   "61": "TreeGPU",
-  "62": "test_chandrasekhar.py",
   "65": "_find_cudart",
   "66": ".alloc",
   "67": "make_df_force_extra",
@@ -172,7 +171,6 @@
   "290": "Reading API",
   "291": "[2.3.0] - 2026-05-12",
   "293": "timing_sweep.py",
-  "297": "BuildCounters",
   "302": "__init__.py",
   "308": "Species dataclass"
 }
