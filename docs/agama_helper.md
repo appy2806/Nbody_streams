@@ -16,6 +16,10 @@ from nbody_streams import agama_helper as ah
 > **Example notebook** — `examples/coef_time_axis.ipynb` walks through the
 > coefficient time axis end to end (reading, manipulating, writing, FIRE
 > resampling) against real FIRE fixtures.
+> `examples/gpu_orbit_integration.ipynb` compares `orbit` with `agama.orbit`
+> for combinations of potentials, and `examples/gpu_multipole_fit.ipynb` does
+> the same for `fit_multipole_gpu` and the force, tidal tensor and density of
+> the fitted expansion.
 
 ---
 

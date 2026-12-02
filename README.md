@@ -196,6 +196,8 @@ loss.
 | [`stream_Nbody`](examples/stream_Nbody.ipynb) | A globular cluster (the AAU progenitor) disrupting in a Milky Way + LMC host: mass-loss rates, stripping times, stream morphology |
 | [`MW_LMC_evolv`](examples/MW_LMC_evolv.ipynb) | A moving LMC and the Milky Way's reflex motion as time-dependent potentials |
 | [`coef_time_axis`](examples/coef_time_axis.ipynb) | BFE coefficient time series and evolving cosmological hosts |
+| [`gpu_orbit_integration`](examples/gpu_orbit_integration.ipynb) | `nbs.orbit` against `agama.orbit`: the same orbits in analytic, moving, rotating, expansion and time-evolving potentials, and the time they take |
+| [`gpu_multipole_fit`](examples/gpu_multipole_fit.ipynb) | Fitting a Multipole expansion to particles on the GPU, and its force, tidal tensor and density against Agama |
 | [`dynamical_friction_tutorial`](examples/dynamical_friction_tutorial.ipynb) | Chandrasekhar dynamical friction |
 | [`pretty_density_methods`](examples/pretty_density_methods.ipynb) | SPH, smoothed and histogram density maps |
 | [`MW_gpu_tree_stability`](examples/MW_gpu_tree_stability.ipynb), [`plummer_stability_gpu_tree`](examples/plummer_stability_gpu_tree.ipynb) | GPU-tree stability and energy conservation |
