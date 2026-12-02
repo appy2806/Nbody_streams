@@ -1236,7 +1236,7 @@ The error norm departs from Agama's for `precision='float32'` components only
 
 | `method` | Scheme | In practice |
 |---|---|---|
-| `'dprkn8'` (default) | 8th-order Runge-Kutta-Nystrom for `x'' = f(x, t)` | at the same `accuracy`, about 7x smaller error with about 30 % fewer force evaluations than `'dop853'` in smooth potentials; about half the evaluations at similar error in expansions |
+| `'dprkn8'` (default) | 8th-order Runge-Kutta-Nystrom for `x'' = f(x, t)` | 8 force evaluations per step (12 for `'dop853'`); at the same `accuracy`, about 6x smaller error with about 35 % fewer force evaluations than `'dop853'` in smooth potentials, and less than half the evaluations at similar error in expansions |
 | `'dop853'` | 8th-order Dormand-Prince Runge-Kutta | Agama's default |
 
 ### Evolving potentials: steps end on snapshot times
@@ -1307,7 +1307,7 @@ components, and their noise is taken as `FLT_EPSILON` of their magnitude.
 With float64 components the norm is Agama's.
 
 In a 13-snapshot triaxial Multipole halo (100 000 orbits, `accuracy=1e-8`,
-`'dprkn8'`) float32 and float64 take 149 and 147 million force evaluations
+`'dprkn8'`) float32 and float64 take 132 and 131 million force evaluations
 and end 1.2e-7 and 2.3e-8 of the radius from the converged orbit (medians).
 Tighter than the limits above, the float32 error stays where it is. The error
 estimate of `'dop853'` picks up about five times more of the noise than that
@@ -1334,13 +1334,13 @@ on both sides:
 
 | Orbits | `agama.orbit` | `orbit` | Ratio |
 |---|---|---|---|
-| 100 | 9 ms | 98 ms | 0.1x |
-| 1 000 | 39 ms | 145 ms | 0.3x |
-| 10 000 | 420 ms | 325 ms | 1.3x |
-| 100 000 | 4.56 s | 1.18 s | 3.9x |
+| 100 | 4 ms | 92 ms | 0.04x |
+| 1 000 | 37 ms | 135 ms | 0.3x |
+| 10 000 | 378 ms | 303 ms | 1.2x |
+| 100 000 | 3.94 s | 1.08 s | 3.7x |
 
-With `precision='float32'` components the last two rows are 188 ms and
-0.69 s (2.8x and 7.0x).
+With `precision='float32'` components the last two rows are 199 ms and
+0.65 s (1.9x and 6.1x).
 
 One stream in a FIRE m12i host: 10 000 particles released over 5.1 time
 units, each from its own time; evolving Multipole halo and CylSpline bar
@@ -1350,24 +1350,30 @@ time-dependent mass and radius, and a moving Plummer progenitor:
 | | Time | Force evaluations per orbit | Median error vs converged orbit |
 |---|---|---|---|
 | `agama.orbit` (`'dop853'`) | 48.5 s | | 9.0e-5 kpc |
-| `orbit`, float64, `'dprkn8'` | 2.09 s | 1791 | 7.0e-5 kpc |
-| `orbit`, float64, `'dop853'` | 3.85 s | 3611 | 6.3e-5 kpc |
-| `orbit`, float32 expansions, `'dprkn8'` | 1.17 s | 1854 | 6.5e-5 kpc |
-| `orbit`, float64, `'dop853'`, steps allowed across snapshot times | 8.69 s | 8658 | 9.4e-5 kpc |
+| `orbit`, float64, `'dprkn8'` | 1.66 s | 1593 | 7.1e-5 kpc |
+| `orbit`, float64, `'dop853'` | 3.63 s | 3610 | 6.4e-5 kpc |
+| `orbit`, float32 expansions, `'dprkn8'` | 0.97 s | 1648 | 6.7e-5 kpc |
+| `orbit`, float64, `'dop853'`, steps allowed across snapshot times | 8.12 s | 8660 | 9.2e-5 kpc |
 
 What sets the time:
 
 - **Few orbits.** A call costs tens of ms before the first step (building
   and uploading the tables, the launch), and one GPU thread is far slower
-  than one CPU core. Below a few thousand orbits in a cheap potential,
-  `agama.orbit` is faster.
+  than one CPU core. Below about 10 000 orbits in a cheap potential,
+  `agama.orbit` is faster; for a halo population with a few very costly
+  orbits near the centre, below about 30 000 (next point).
 - **About 10 000 orbits.** The GPU is not yet full, and the call takes as
   long as its longest orbit does on one thread (about 70 µs per force
   evaluation in the m12i host potential). 40 000 orbits there take twice as
   long as 10 000, not four times: put orbits that share a potential in one
-  call.
-- **Many orbits.** Throughput is that of the force kernels: 390 million
-  force evaluations per second in the analytic case above (810 million in
+  call. Orbits of uneven cost make this worse: in 10 000 orbits drawn from a
+  halo distribution function in the analytic host of
+  `examples/gpu_orbit_integration.ipynb`, the costliest needs 34 times the
+  median number of force evaluations and alone takes 0.76 s of the 0.90 s
+  call (Agama: 0.44 s for all of them). Without the costliest 1 % the GPU
+  takes 0.26 s.
+- **Many orbits.** Throughput is that of the force kernels: 380 million
+  force evaluations per second in the analytic case above (730 million in
   float32).
 
 ---
