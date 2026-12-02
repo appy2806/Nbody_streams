@@ -47,6 +47,14 @@ between snapshot times.  Steps end on those times as well, every stage of a
 step uses the snapshot of the stretch the step lies in, and the first stage
 after a jump is evaluated again instead of being taken over from the step
 before it.
+
+The other difference concerns ``precision='float32'`` components only.  The
+tolerance of the steppers' error norm is relative and has no lower limit,
+and the rounding noise of a single-precision force in the error estimate
+does not shrink with the step the way a truncation error does.  The kernel
+therefore does not take the tolerance below that noise (see "Single-precision
+forces and the error norm" in ``_orbit_kernel.cu``).  With float64 components
+the norm is Agama's.
 """
 
 from __future__ import annotations
@@ -79,18 +87,16 @@ _MULTIPOLE, _CYLSPLINE, _UNIFORM, _SPHEROID, _ANALYTIC = 10, 11, 12, 13, 20
 _F32, _LINEAR = 1, 2
 
 _METHODS = {"dprkn8": "orbit_dprkn8", "dop853": "orbit_dop853"}
-# Tightest accuracy at which precision='float32' forces still integrate
-# normally.  Below it the step-size control starts to resolve the rounding
-# noise of the force: the orbits stop getting more accurate, and some of
-# them take many times more steps (measured: 3-20x more force evaluations
-# per decade of accuracy for analytic models, and a 17x longer run one
-# decade below the floor for a triaxial lmax=6 Multipole series).
+# Tightest accuracy worth asking for with precision='float32' forces.  Below
+# it the orbits get no more accurate: the rounding noise of the force sets
+# their error.  (They do not take more steps either: the kernel keeps the
+# tolerance of the step-size control above that noise.)
 # Analytic models and Spheroid are evaluated wholly in single precision
 # (noise ~1e-7 of the force).  Multipole and CylSpline keep the l=0 / m=0
 # term in double, so their noise depends on how much of the force the other
 # terms carry: the values below are for a strongly triaxial halo; a nearly
 # spherical one tolerates about two decades more.
-_F32_FLOOR = {"analytic": {"dprkn8": 1e-8, "dop853": 1e-7},
+_F32_FLOOR = {"analytic": {"dprkn8": 1e-8, "dop853": 1e-6},
               "expansion": {"dprkn8": 1e-8, "dop853": 1e-8}}
 
 _MODULE = None
@@ -503,10 +509,9 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
             warnings.warn(
                 f"orbit(): accuracy={accuracy:g} is tighter than the rounding noise of "
                 f"the precision='float32' components ({', '.join(sorted(names))}) allows "
-                f"with method='{key}'. Below accuracy~{floor:g} the steps can shrink to "
-                "resolve that noise (many times more force evaluations for some orbits) "
-                "and the orbits get no more accurate. Build those components with "
-                "precision='float64', or loosen accuracy.",
+                f"with method='{key}'. Below accuracy~{floor:g} the orbits get no more "
+                "accurate: that noise sets their error. For a tighter accuracy build "
+                "those components with precision='float64'.",
                 RuntimeWarning, stacklevel=3)
 
     # The kernel's threads take orbits from a queue.  When there are more

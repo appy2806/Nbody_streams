@@ -23,6 +23,8 @@
 //     not Agama's to the last digit: Agama integrates in its internal units,
 //     here the units are those of the potential, and the step sizes that
 //     follow from the same rules differ in their last digits from the start.)
+//     One addition: the tolerance of the error norm stops at the rounding
+//     noise of forces computed in single precision (see ORB_DPRKN8_NV).
 //       DOP853: Hairer, Norsett & Wanner (1993), with Agama's 7th-order
 //               dense output.
 //       DPRKN8: Dormand, El-Mikkawy & Prince (1987), RKN8(6)9FM.
@@ -61,6 +63,13 @@ typedef unsigned long long orb_u64;
 
 // Nested Composite/Evolving levels (modifiers do not use a level).
 #define ORB_MAXDEPTH 6
+
+// Rounding noise of a force computed in single precision, per component, as
+// a fraction of its magnitude: FLT_EPSILON.  Measured against the same leaf
+// in double (rms over positions): 0.4 - 1.4e-7 for the analytic models,
+// 0.2e-7 for Spheroid, 0.7 - 2e-7 of the l > 0 (m != 0) part of the force
+// for Multipole (CylSpline), whose l = 0 (m = 0) term is double.
+#define ORB_NOISE_F32 1.2e-7
 
 struct OrbDesc {
     const int*     N;           // nodes
@@ -272,6 +281,47 @@ __device__ __noinline__ void orb_leaf(const OrbDesc& C, OrbKnot& kc, const int* 
     }
 }
 
+// The part Fsp of the force F of a single-precision leaf (ORB_F32) at x that
+// was computed in single precision: all of it for the analytic models and
+// Spheroid; for an expansion, what is left without its l = 0 (m = 0) term,
+// which is double (nothing beyond the grid, where all of it is double).
+__device__ __noinline__ void orb_leaf_single(const OrbDesc& C, const int* nd, const double* x,
+                                             const double* F, double* Fsp)
+{
+    const int type = nd[0];
+    const double*  D = C.D + nd[4];
+    const orb_u64* P = C.P + nd[5];
+    const int*     I = C.I + nd[6];
+    double p0, F0[3] = {0.0, 0.0, 0.0};         // the part computed in double
+
+    if (type == ORB_MULTIPOLE) {
+        // on the grid: the l = 0 term, as an expansion of that term alone
+        double dlr;
+        const double r = sqrt(x[0]*x[0] + x[1]*x[1] + x[2]*x[2]);
+        if (I[1] > 1 && r >= 1.0e-300 && multipole_region(log(r), D[0], D[1], I[0], &dlr) == 0)
+            multipole_eval_device<true, double>(0, x, (const double*)P[0], (const double*)P[0],
+                D[0], D[1], D[2], I[0], 1, 0, (const int*)P[2], (const int*)P[3],
+                I[3], D[3], (const double*)P[4], &p0, F0, 1);
+        else { F0[0] = F[0]; F0[1] = F[1]; F0[2] = F[2]; }
+    } else if (type == ORB_CYLSPLINE) {
+        // the m = 0 harmonic alone (beyond the grid that evaluates the same
+        // outer expansion as the leaf did)
+        const int* m_arr = (const int*)P[4];
+        int mm0 = 0;
+        while (mm0 < I[2] && m_arr[mm0] != 0) ++mm0;
+        if (I[2] == 1) {
+            F0[0] = F[0]; F0[1] = F[1]; F0[2] = F[2];
+        } else if (mm0 < I[2]) {
+            const int m0 = 0;
+            const double* node = (const double*)P[2] + (size_t)mm0 * I[0] * I[1] * 4;
+            cylspl_eval_pf<true, double>(0, x, D[0], (const double*)P[0], I[0],
+                (const double*)P[1], I[1], node, node, 1, &m0, 0, I[4],
+                (const double*)P[5], D[1], I[5], I[6], &p0, F0);
+        }
+    }
+    Fsp[0] = F[0] - F0[0]; Fsp[1] = F[1] - F0[1]; Fsp[2] = F[2] - F0[2];
+}
+
 struct OrbFrame {
     int cur, end;               // children still to visit: [cur, end)
     int first;                  // Evolving with two snapshots: the earlier one
@@ -288,13 +338,19 @@ struct OrbFrame {
 // turns the force by R), so instead of returning values up the tree, the
 // walk carries the accumulated weight w and matrix M down to the leaves and
 // adds each leaf straight into the totals.
+//
+// noise_out, if given, receives the rounding noise of the force, per
+// component: ORB_NOISE_F32 times the parts of the force that the leaves
+// computed in single precision (orb_leaf_single), added in quadrature.
+// 0 if all are double.
 __device__ __noinline__ void orb_pot_eval(const OrbDesc& C, double t, const double* x0,
-                                          bool want_phi, double* phi_out, double* F_out)
+                                          bool want_phi, double* phi_out, double* F_out,
+                                          double* noise_out)
 {
     OrbFrame st[ORB_MAXDEPTH];
     OrbKnot kc = {-1, 0};
     int sp = 0;
-    double phi = 0.0, F0 = 0.0, F1 = 0.0, F2 = 0.0;
+    double phi = 0.0, F0 = 0.0, F1 = 0.0, F2 = 0.0, noise2 = 0.0;
     int node = C.root;
     double x[3] = {x0[0], x0[1], x0[2]};
     double w = 1.0;
@@ -380,6 +436,14 @@ __device__ __noinline__ void orb_pot_eval(const OrbDesc& C, double t, const doub
                 F0 += M[0]*F[0] + M[1]*F[1] + M[2]*F[2];
                 F1 += M[3]*F[0] + M[4]*F[1] + M[5]*F[2];
                 F2 += M[6]*F[0] + M[7]*F[1] + M[8]*F[2];
+                if (noise_out && (nd[1] & ORB_F32)) {
+                    double Fs[3];
+                    orb_leaf_single(C, nd, x, F, Fs);
+                    const double g0 = M[0]*Fs[0] + M[1]*Fs[1] + M[2]*Fs[2];
+                    const double g1 = M[3]*Fs[0] + M[4]*Fs[1] + M[5]*Fs[2];
+                    const double g2 = M[6]*Fs[0] + M[7]*Fs[1] + M[8]*Fs[2];
+                    noise2 += g0*g0 + g1*g1 + g2*g2;
+                }
                 break;
             }
         }
@@ -396,6 +460,7 @@ __device__ __noinline__ void orb_pot_eval(const OrbDesc& C, double t, const doub
     }
     *phi_out = phi;
     F_out[0] = F0; F_out[1] = F1; F_out[2] = F2;
+    if (noise_out) *noise_out = ORB_NOISE_F32 * sqrt(noise2);
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +471,8 @@ struct OrbSys {
     OrbDesc C;
     double Omega;               // pattern speed of the frame of the potential
     int neval;                  // force evaluations so far
+    int naf;                    // ... of which asked for af
+    double noise;               // rounding noise of the force (orb_pot_eval)
 };
 
 // Comparisons that are false for NaN, written so they survive fast-math.
@@ -416,21 +483,27 @@ __device__ __forceinline__ bool orb_finite(double v) { return fabs(v) <= 1.7e308
 // is the one that rotates.  af, if given, receives the accuracy factor
 // min(1, |E| / max(|Phi|, K)), which tightens the tolerance for orbits with
 // |E| << |Phi|.
+//
+// These evaluations (one per step attempt) also keep S.noise up to date.
+// It changes little from one step to the next, and finding it costs an
+// evaluation of the double-precision term of every single-precision
+// expansion, so that is done at every 4th of them.
 __device__ __forceinline__ void orb_acc(OrbSys& S, double t, const double* w,
                                         double* a, double* af)
 {
     double phi, F[3];
+    double* noise = (af && (S.naf++ & 3) == 0) ? &S.noise : NULL;
     S.neval++;
     if (S.Omega != 0.0) {
         double sa, ca;
         sincos(S.Omega * t, &sa, &ca);
         const double xr[3] = {w[0]*ca + w[1]*sa, w[1]*ca - w[0]*sa, w[2]};
-        orb_pot_eval(S.C, t, xr, af != NULL, &phi, F);
+        orb_pot_eval(S.C, t, xr, af != NULL, &phi, F, noise);
         a[0] = F[0]*ca - F[1]*sa;
         a[1] = F[1]*ca + F[0]*sa;
         a[2] = F[2];
     } else {
-        orb_pot_eval(S.C, t, w, af != NULL, &phi, a);
+        orb_pot_eval(S.C, t, w, af != NULL, &phi, a, noise);
     }
     if (af) {
         const double K = 0.5 * (w[3]*w[3] + w[4]*w[4] + w[5]*w[5]);
@@ -475,6 +548,36 @@ __device__ double orb_init_step(OrbSys& S, double t, const double* x, const doub
 // orbit) says nothing about the step size the accuracy allows, so in that
 // case (step taken == maxStep) the controller keeps its earlier prediction
 // if that was longer.
+
+// Single-precision forces and the error norm (not in Agama, whose forces
+// are double).
+//
+// The steppers compare their error estimates with accRel |x_i| af, component
+// by component.  That tolerance has no lower limit: it vanishes with the
+// component, and with af where the energy passes through zero, which it
+// does in a potential that changes in time.  A force with rounding noise
+// sigma per component puts c_v h sigma into the estimate of the velocity
+// error and c_x h^2 sigma into that of the position error: one and two
+// powers of the step h, where a truncation error has nine.  Where the
+// tolerance is below that noise, the step the controller settles at is
+// therefore proportional to the tolerance, not to its 8th root, and follows
+// it to zero: towards a time where the tolerance vanishes the steps each
+// cover a fixed fraction of what is left, and never get there.
+//
+// The tolerance is therefore not taken below the noise in the estimate
+// times a margin: sk_v >= NV h sigma, sk_x >= NX h^2 sigma, with sigma from
+// the single-precision parts of the force (orb_pot_eval, orb_acc).  NV and
+// NX are c_v and c_x (the root sum square of the weights of the force
+// evaluations in the estimate) over the error the controller settles at
+// (0.9^(80/3) = 0.06 for DPRKN8's, 0.9^8 = 0.43 for DOP853's), times 2.
+// The noise alone then stays below that error and the step is set by the
+// truncation error, as it is for a double-precision force; the error of the
+// orbit is the one the noise itself causes.  In a tree without
+// single-precision leaves sigma is 0 and nothing changes.
+#define ORB_DPRKN8_NV 16.0      // c_v = 0.47
+#define ORB_DPRKN8_NX  8.0      // c_x = 0.24
+#define ORB_DOP853_NV 10.0      // c_v = 2.2
+#define ORB_DOP853_NX 36.0      // c_x = 7.8
 
 // --- DOP853 ---------------------------------------------------------------
 struct OrbDOP853 {
@@ -683,9 +786,14 @@ struct OrbDOP853 {
             double af = 1.0;
             orb_eval6(S, t + timeStep, xt, k13, &af);
 
+            // see ORB_DOP853_NX
+            const double nv = ORB_DOP853_NV * S.noise * fabs(timeStep);
+            const double nx = ORB_DOP853_NX * S.noise * timeStep * timeStep;
+            const bool noisy = S.noise > 0;     // false: the norm is Agama's
             double err5 = 0.0, err3 = 0.0;
             for (int i = 0; i < 6; ++i) {
-                const double sk = (accRel * fmax(fabs(x[i]), fabs(xt[i]))) * af;
+                double sk = (accRel * fmax(fabs(x[i]), fabs(xt[i]))) * af;
+                if (noisy) sk = fmax(sk, i < 3 ? nx : nv);
                 if (sk == 0) continue;
                 const double e3 = (k1b[i] - bhh1*k1[i] - bhh2*k9[i] - bhh3*k12[i]) / sk;
                 const double e5 = (er1*k1[i] + er6*k6[i] + er7*k7[i] + er8*k8[i] +
@@ -909,9 +1017,14 @@ struct OrbDPRKN8 {
             double af = 1.0;
             orb_acc(S, t + timeStep, xn, kn, &af);
 
+            // see ORB_DPRKN8_NX
+            const double nv = ORB_DPRKN8_NV * S.noise * fabs(timeStep);
+            const double nx = ORB_DPRKN8_NX * S.noise * timeStep * timeStep;
+            const bool noisy = S.noise > 0;     // false: the norm is Agama's
             err = 0.0;
             for (int i = 0; i < 3; ++i) {
                 double denom = (accRel * fmax(fabs(x[i]), fabs(xn[i]))) * af;
+                if (noisy) denom = fmax(denom, nx);
                 if (denom != 0) {
                     const double xtilde = timeStep * timeStep * (
                         btilde1 * k1[i] + btilde3 * k3[i] + btilde4 * k4[i] + btilde5 * k5[i] +
@@ -919,6 +1032,7 @@ struct OrbDPRKN8 {
                     err += (xtilde / denom) * (xtilde / denom);
                 }
                 denom = (accRel * fmax(fabs(v[i]), fabs(vn[i]))) * af;
+                if (noisy) denom = fmax(denom, nv);
                 if (denom != 0) {
                     const double vtilde = timeStep * (
                         bptilde1 * k1[i] + bptilde3 * k3[i] + bptilde4 * k4[i] + bptilde5 * k5[i] +
@@ -1059,6 +1173,7 @@ __device__ void orb_run(ORB_ARGS)
     OrbSys S;
     S.C.N = nodes; S.C.D = dpool; S.C.I = ipool; S.C.P = ppool; S.C.S = splines;
     S.C.root = root; S.C.sel = 0; S.C.tsel = 0.0; S.Omega = Omega; S.neval = 0;
+    S.naf = 0; S.noise = 0.0;
 
     const bool dense = nsamp > 1;
     ST st;
@@ -1087,7 +1202,7 @@ __device__ void orb_run(ORB_ARGS)
                 continue;
             }
             if (Omega != 0.0) orb_rotate(Omega * t0, -1.0, y);
-            S.neval = 0;
+            S.neval = 0; S.naf = 0; S.noise = 0.0;
             sign = T > 0 ? +1 : -1;
             interval = dense ? fabs(T) / (nsamp - 1) : 0.0;
             t = t0; ns = 0; trying = false; stale = false;
@@ -1200,6 +1315,6 @@ extern "C" __global__ void orbit_probe(
     C.sel = 0; C.tsel = 0.0;
     const double x[3] = {xyz[3*(size_t)i], xyz[3*(size_t)i + 1], xyz[3*(size_t)i + 2]};
     double F[3];
-    orb_pot_eval(C, tt[i], x, want_phi != 0, phi + i, F);
+    orb_pot_eval(C, tt[i], x, want_phi != 0, phi + i, F, NULL);
     force[3*(size_t)i] = F[0]; force[3*(size_t)i + 1] = F[1]; force[3*(size_t)i + 2] = F[2];
 }

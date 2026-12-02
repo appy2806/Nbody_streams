@@ -17,9 +17,8 @@ Three layers:
    same ``accuracy``.
 3. The interface: output grid, rotating frame, per-orbit times, failures.
 
-float32 potentials are only ever integrated at loose accuracy here: at tight
-accuracy the step control resolves their rounding noise and the run takes
-orders of magnitude longer (``orbit`` warns about this).
+float32 potentials are integrated at loose accuracy here: at tight accuracy
+their rounding noise sets the error of the orbit (``orbit`` warns about this).
 """
 
 import os
@@ -658,7 +657,7 @@ def test_float32_accuracy_warning():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         nbs.orbit(p32, ic, 0.01)                             # dprkn8 at 1e-8: fine
-        nbs.orbit(p32, ic, 0.01, method="dop853", accuracy=1e-7)
+        nbs.orbit(p32, ic, 0.01, method="dop853", accuracy=1e-6)
         nbs.orbit(PotentialGPU(**_NFW), ic, 0.01, accuracy=1e-12)
 
 
@@ -672,6 +671,39 @@ def test_float32_accuracy_warning_expansions():
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             nbs.orbit(p32, ic, 0.01, accuracy=1e-8, method=method)
+
+
+@pytest.mark.parametrize("method", ["dprkn8", "dop853"])
+def test_float32_where_the_tolerance_vanishes(tmp_path, method):
+    """The tolerance of the steppers is relative, component by component, and
+    scaled by the accuracy factor |E| / max(|Phi|, K): it goes to zero with a
+    component, and where the energy passes through zero, which it does in a
+    potential that changes in time.  Here both happen at about the same time
+    on every orbit.  A float64 force takes a few shorter steps there.  With
+    the rounding noise of a float32 force the steps would follow the
+    tolerance to zero (hundreds of times the force evaluations, at any
+    accuracy) if the error norm did not allow for that noise."""
+    paths, times = _evolving_files(tmp_path)
+    p64 = ah.load_agama_evolving_potential(paths, times=times, gpu=True)
+    p32 = ah.load_agama_evolving_potential(paths, times=times, gpu=True, precision="float32")
+    rng = np.random.default_rng(7)
+    n, t0 = 64, 0.5
+    x = rng.normal(size=(n, 3))
+    x *= (rng.uniform(20, 80, n) / np.linalg.norm(x, axis=1))[:, None]
+    phi, F = (cp.asnumpy(a) for a in O._probe(p64, x, t0))
+    dphi = (cp.asnumpy(O._probe(p64, x, t0 + 1e-4)[0]) - phi) / 1e-4    # < 0: the halo grows
+    tau = rng.uniform(0.002, 0.02, n)           # E = 0 and v_y = 0 at about t0 + tau
+    v = np.sqrt(2 * (-dphi * tau - phi))
+    vy = -F[:, 1] * tau * rng.uniform(0.8, 1.2, n)
+    d = x[:, [0, 2]] / np.linalg.norm(x[:, [0, 2]], axis=1)[:, None]
+    vxz = np.sqrt(v**2 - vy**2)[:, None] * d
+    ic = np.column_stack([x, vxz[:, 0], vy, vxz[:, 1]])
+    ref = nbs.orbit(p64, ic, 0.1, t0, accuracy=1e-12)[1][:, 0]
+    _, x64, i64 = O._orbit_impl(p64, ic, 0.1, t0, method=method)
+    _, x32, i32 = O._orbit_impl(p32, ic, 0.1, t0, method=method, maxNumSteps=20000)
+    assert (i32["status"] == 0).all()
+    assert i32["nevals"].sum() < 5 * i64["nevals"].sum()
+    assert np.median(_dx(x32[:, 0], ref)) < 1e-6        # the noise, not the steps
 
 
 def test_bad_arguments():

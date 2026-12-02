@@ -1231,6 +1231,8 @@ of each other; over many periods they differ by the integration error that
 `accuracy` allows. The steps are not identical to the last digit: Agama
 integrates in its internal units and `orbit` in the units of the potential, so
 the step sizes the same rules produce differ slightly from the first step on.
+The error norm departs from Agama's for `precision='float32'` components only
+(see [Single-precision components](#single-precision-components)).
 
 | `method` | Scheme | In practice |
 |---|---|---|
@@ -1278,15 +1280,41 @@ the accuracy worth asking for:
 
 | float32 component | `'dprkn8'` | `'dop853'` |
 |---|---|---|
-| analytic models, Spheroid | `accuracy >= 1e-8` | `accuracy >= 1e-7` |
+| analytic models, Spheroid | `accuracy >= 1e-8` | `accuracy >= 1e-6` |
 | Multipole, CylSpline (mixed precision) | `accuracy >= 1e-8` | `accuracy >= 1e-8` |
 
-Below these the step-size control starts to resolve the noise: the orbits get
-no more accurate, and some of them take many times more steps (a call takes
-as long as its slowest orbit). `orbit` raises a `RuntimeWarning` in that
-case. For expansions the limit depends on the potential, because the l = 0
-(m = 0) term stays in double: the values above are for a strongly triaxial
-halo, and a nearly spherical one tolerates about two decades more.
+Below these the orbits get no more accurate, because the noise sets their
+error, and `orbit` raises a `RuntimeWarning`. For expansions the limit
+depends on the potential, because the l = 0 (m = 0) term stays in double: the
+values above are for a strongly triaxial halo, and a nearly spherical one
+tolerates about two decades more.
+
+A float32 run takes about as many force evaluations as a float64 one at any
+`accuracy`, also below these limits. That needs one departure from Agama's
+error norm. The steppers compare their error estimate with a tolerance that
+is relative, component by component, and scaled by the accuracy factor
+|E| / max(|Phi|, K). It has no lower limit: it vanishes with the component,
+and where the energy of the orbit passes through zero, which happens in a
+potential that changes in time. Rounding noise in the force enters the error
+estimate in proportion to the step (velocities) or its square (positions),
+not to its 9th power as a truncation error does, so where the tolerance is
+below the noise the step has to shrink in proportion to the tolerance, and
+follows it to zero. `orbit` therefore does not take the tolerance of a
+component below the noise that the float32 parts of the force put into its
+error estimate. Those parts are the whole force of analytic and Spheroid
+components and the l > 0 (m != 0) part of the force of Multipole (CylSpline)
+components, and their noise is taken as `FLT_EPSILON` of their magnitude.
+With float64 components the norm is Agama's.
+
+In a 13-snapshot triaxial Multipole halo (100 000 orbits, `accuracy=1e-8`,
+`'dprkn8'`) float32 and float64 take 149 and 147 million force evaluations
+and end 1.2e-7 and 2.3e-8 of the radius from the converged orbit (medians).
+Tighter than the limits above, the float32 error stays where it is. The error
+estimate of `'dop853'` picks up about five times more of the noise than that
+of `'dprkn8'`, so its tolerance stops higher: with float32 analytic components
+(NFW + Miyamoto-Nagai + Dehnen) the median error levels off at 2.6e-5 with
+`'dop853'` and at 1.4e-6 with `'dprkn8'`. Prefer `'dprkn8'` with float32
+components.
 
 ### Orbits that do not finish
 
