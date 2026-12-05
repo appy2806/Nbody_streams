@@ -111,6 +111,24 @@ def test_pointwise_vs_agama(pots, region):
     assert _rel(cp.asnumpy(gpu.forceDeriv(xc)[1]), der).max() < 1e-7
 
 
+@pytest.mark.parametrize("region", ["inner", "disk", "halo"])
+def test_density_vs_agama(pots, region):
+    """rho = +trace(Hessian) / (4 pi G).  It had the opposite sign: the trace
+    was taken of the Hessian with the sign that belongs to ``forceDeriv``.
+    The density is a difference of the terms of the trace, so it is compared
+    on their scale, and its sign where it is not such a difference."""
+    ref, gpu = pots
+    x = _region(region)
+    rho_gpu = cp.asnumpy(gpu.density(cp.asarray(x)))
+    rho_ref = ref.density(x)
+    scale = np.abs(ref.eval(x, der=True)[:, :3]).max(axis=1) / (4 * np.pi * agama.G)
+    assert (np.abs(rho_gpu - rho_ref) / scale).max() < 1e-7
+    clear = np.abs(rho_ref) > 1e-3 * scale
+    assert clear.sum() > 100
+    np.testing.assert_allclose(rho_gpu[clear], rho_ref[clear], rtol=1e-4)
+    assert cp.asnumpy(gpu.density(cp.asarray(x[0]))) == rho_gpu[0]      # single point
+
+
 def test_grid_nodes_and_midpoints(pots):
     ref, gpu = pots
     c = read_coefs(FILE)

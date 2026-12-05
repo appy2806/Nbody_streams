@@ -1862,11 +1862,13 @@ class CylSplinePotentialGPU(_GPUPotBase):
         return force[0] if single else force
 
     def density(self, xyz, t: float = 0.0) -> cp.ndarray:
-        """Evaluate rho via Laplacian: rho = -(Hxx+Hyy+Hzz)/(4piG)."""
+        """Evaluate rho via Poisson's equation: rho = (Hxx+Hyy+Hzz)/(4piG),
+        with H the Hessian of Phi (``_launch_hess`` returns the Hessian
+        itself; ``forceDeriv`` returns its negative)."""
         d_x, d_y, d_z, N, single = self._unpack_xyz(xyz)
         _, _, hess = self._launch_hess(d_x, d_y, d_z, N)
         H = hess.reshape(N, 6)
-        rho = -(H[:, 0] + H[:, 1] + H[:, 2]) * self._inv_4piG
+        rho = (H[:, 0] + H[:, 1] + H[:, 2]) * self._inv_4piG
         return rho[0] if single else rho
 
     def forceDeriv(self, xyz, t: float = 0.0) -> Tuple[cp.ndarray, cp.ndarray]:
