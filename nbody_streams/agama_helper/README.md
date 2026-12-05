@@ -294,9 +294,10 @@ Arguments, accuracy and timings: [docs/agama_helper.md](../../docs/agama_helper.
 | Component | phi rel err | force rel err |
 |-----------|-------------|---------------|
 | Multipole, lmax ≤ 2 (on, inside and beyond the grid) | ~1e-12 | ~1e-10 |
-| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-12 |
-| Multipole, lmax > 2, on the grid | 1e-9 to 1e-6 | ~1e-5 |
-| Disk composite (DiskAnsatz + Multipole) | ~5e-5 | ~3e-3 |
+| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-15 |
+| Multipole, lmax > 2, on the grid | 4e-9 typical, ≤ 6e-6 | 1e-6 typical, ≤ 2e-4 |
+| Multipole on a radial grid not uniform in ln r (`King`) | ~1e-14 | ~1e-13 (≤ 5e-8) |
+| Disk composite (DiskAnsatz + Multipole) | ~1e-8 (max 1e-6) | ~1e-6 (max 2e-5) |
 | Analytic (NFW, Hernquist, etc.) | ~1e-12 | ~1e-12 |
 | `SpheroidPotentialGPU` (32 nodes, r <= 40 r_s) | ~1e-12 | ~1e-14 (integer slopes) to ~3e-9 |
 

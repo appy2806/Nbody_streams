@@ -62,6 +62,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output otherwise. Results are bit-identical on both and no `FutureWarning`
   is raised on either.
 
+- **`CylSplinePotentialGPU.density()` had the wrong sign.** It returned minus
+  the density (the trace was taken with the sign of `forceDeriv`). Potential,
+  force and force derivatives were right. Changes every result that used the
+  density of a GPU host with a CylSpline component, such as dynamical
+  friction.
+
+- **Multipole on a radial grid that is not uniform in ln r** (Agama's `King`
+  export, so `PotentialGPU(type='King')` and the `'King'` progenitor of
+  `fast_sims` when it is evaluated on the GPU): the force was 1e-3 to 1e-2
+  off inside the King radius. The grid is now resampled from
+  Agama's own quintic spline (force to 5e-8 or better). Log-uniform grids
+  (every FIRE file, every Multipole that Agama fits) are bit-identical.
+
+- **Multipole `forceDeriv` on and next to the z axis** was 15-20 % wrong on
+  the axis and grew without bound next to it (a factor 4 at 1e-9 rad). It now
+  equals finite differences of the force to ~1e-9 at any distance from the
+  axis. Force, potential and density were not affected.
+
+- **Spherical `Dehnen` with gamma > 1 returned a NaN force at r = 0**; it
+  returns zero there, as Agama and the other models do.
+
+### Changed
+
+- **`load_agama_evolving_potential(..., gpu=True)` is 2-7x faster**: 12.3 s
+  to 1.7 s for 301 CylSpline snapshots and 1.2 s to 0.66 s for 301 Multipole
+  snapshots (Agama on the CPU: 2.0 s and 1.0 s). The thread pool over
+  snapshots was slower than a serial loop; the CylSpline build repeated
+  grid-only work for each snapshot. Results are bit-identical.
+
 ## [2.4.0] - 2026-11-21
 
 Highlights: GPU tree to 2^29 particles with an accurate memory guard and

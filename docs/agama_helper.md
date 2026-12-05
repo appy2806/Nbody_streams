@@ -719,7 +719,9 @@ the force and `-Hessian` directly: there is no separate cast or negation pass.
 
 float32 runs at the memory-bandwidth floor (~0.12 ms per 1e6 forces) for
 every model. FP64 runs at 1/64 of the FP32 rate on consumer and L40-class
-GPUs, and at 1/2 on H100/H200, where float64 costs little.
+GPUs, and at 1/2 on H100/H200. Every timing in this document is from the
+former kind (RTX 3080 Laptop): what float32 gains on a GPU with full-rate
+FP64 has not been measured.
 
 **Accuracy.** In a host potential the float32 error is a noise floor of
 ~1e-7 |F_host|. Differences of the host force over a separation d (the
@@ -739,7 +741,15 @@ float32 (and to a lesser degree float64) loses digits to cancellation:
   without the `r >> b` cancellation.
 
 Float32 `exp(-r/hr)` in `DiskAnsatz` still carries ~eps r/hr, i.e. ~1e-6 at
-r = 30 kpc, where that term is negligible.
+r = 30 kpc (1e-5 at 200 kpc), where that term is negligible.
+
+float32 also has a range. The force derivatives and the density go through
+r^5 (D^3 S^5 in `MiyamotoNagai`), which leaves the floats for lengths below
+~3e-8 or above ~3e7 kpc (the disk density is returned as 0 beyond ~6e4 kpc,
+where it is ~1e-16 Msun/kpc^3); the potential and the force keep their ~1e-7
+there. At r = 0 itself every model returns its central potential and zero
+force in both precisions, as Agama does (spherical `Dehnen` with γ > 1
+returned NaN there until 2026-12).
 
 **Multipole: mixed precision.** `MultipolePotentialGPU(precision='float32')`
 (also `PotentialGPU(file=..., precision='float32')`, every component of an
@@ -765,7 +775,7 @@ m12i z = 0 DM halo, 1e6 particles at 1-200 kpc, RTX 3080 Laptop:
 |---|---|---|
 | force, float64 | 12.1 ms | 33.5 ms |
 | force, float32 (mixed) | 2.1 ms | 3.7 ms |
-| force error vs float64, median / max | 1e-8 / 3e-7 | 1.5e-8 / 5e-7 |
+| force error vs float64, median / max | 1e-8 / 1e-7 | 1.4e-8 / 1.4e-7 |
 | tidal ΔF over 1 pc at 40 kpc, median | 4e-4 | 7e-4 (pure float32: 4e-3) |
 
 float32 needs |m| ≤ 28 (PREFACT[m] underflows float beyond).
@@ -787,14 +797,18 @@ m12i z = 0 baryons, 1e6 particles at 1-200 kpc, RTX 3080 Laptop:
 | force, before | 12.8 ms | 21.7 ms | 3.3 ms |
 | force, float64 now | 7.9 ms | 14.6 ms | 3.2 ms |
 | force, float32 (mixed) | 3.1 ms | 3.5 ms | 3.0 ms |
-| force error vs float64, median / max | 5e-9 / 8e-7 | 5e-9 / 8e-7 | — |
+| force error vs float64, median / max | 2e-9 / 1e-6 | 2e-9 / 1e-6 | — |
 
-The largest float32 errors (~3e-6) sit within 10 pc of the centre, where
-the force goes through zero.
+The largest float32 errors sit within 10 pc of the centre, where the force
+goes through zero: 2e-7 typical and up to 6e-5 there (sampled down to
+0.1 pc).
 
 **Agreement with Agama** (float64; m12i `none_8` and `axi_4`, pointwise, on
 the grid): potential ~1e-15, force 1e-14 typical / ≤ 2e-11, Hessian 1e-13
-typical / ≤ 4e-9, at nodes, between nodes and in the disk plane. Until
+typical / ≤ 4e-8, at nodes, between nodes and in the disk plane (also at
+|z| of 1e-300 to 1e-9 kpc on either side of it). `density()` is
++trace(Hessian)/4πG and equals Agama's to 1e-7 of the largest term of the
+trace; until 2026-12 it had the opposite sign. Until
 2026-11-15 the force was 1e-4 to 2e-3 off (0.5% in the inner disk, up to 9%
 off the grid) because the outer-asymptote fit used a broken Legendre
 recurrence; that also set the wrong `Rscale` (the asinh scale of the spline
@@ -826,7 +840,8 @@ GPUs (RTX 30xx, L40) keep the optimizer, which on the 3080 is 17% (float64)
 and 80% (float32) faster.
 
 **Whole m12i host** (DM Multipole lmax = 8 + baryon CylSpline mmax = 8),
-1e6 particles: 47.1 ms → 6.6 ms per force call, max deviation 1.4e-7; a
+1e6 particles: 47.1 ms → 6.6 ms per force call, deviation 7e-9 (median),
+4e-7 (max); a
 GPU-tree step with that host goes from 75.5 to 38.0 ms.
 `run_simulation`'s `precision=` sets the self-gravity only: set the host's
 precision on the potential.
@@ -1084,9 +1099,10 @@ read back. Rebuild from the same array or file you gave Agama.
 | Component | phi rel err | force rel err |
 |---|---|---|
 | Multipole, lmax ≤ 2 (on, inside and beyond the grid) | ~1e-12 | ~1e-10 |
-| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-12 |
-| Multipole, lmax > 2, on the grid (see below) | 1e-9 to 1e-6 | ~1e-5 |
-| Disk composite (DiskAnsatz + Multipole lmax=32) | ~1e-6 | ~2e-6 |
+| Multipole, lmax > 2, beyond the grid | ~1e-15 | ~1e-15 |
+| Multipole, lmax > 2, on the grid (see below) | 4e-9 typical, ≤ 6e-6 | 1e-6 typical, ≤ 2e-4 |
+| Multipole on a radial grid that is not uniform in ln r (`King`) | ~1e-14 | ~1e-13 (≤ 5e-8) |
+| Disk composite (DiskAnsatz + Multipole lmax=32) | 6e-9 typical, ≤ 1e-6 | 1e-6 typical, ≤ 2e-5 |
 | CylSpline (pointwise, on the grid; off it see CylSpline section) | ~1e-15 | ~1e-14 (max 2e-11) |
 | Analytic (NFW, Hernquist, etc.) | ~1e-15 | ~1e-15 (float32: ~1e-7) |
 | `UniformAcceleration` (constant and time-dependent) | ~1e-14 | ~1e-15 |
@@ -1103,14 +1119,32 @@ harmonics. Beyond the grid both continue every harmonic as a power law
 - **lmax ≤ 2**: the same algorithm, and the same numbers: force to ~1e-10
   (≤ 1e-8) on the grid, inside the first node and beyond the last; density and
   force derivatives likewise.
-- **lmax > 2, beyond the grid**: the same power laws: force to ~1e-12.
+- **lmax > 2, beyond the grid**: the same power laws: force to ~1e-15, and
+  to ~1e-12 inside the first node.
 - **lmax > 2, on the grid**: at the radial nodes, where nothing is
   interpolated in radius, the GPU equals the plain sum of the tabulated
-  coefficients to 1e-13 and Agama differs from it by 1e-7 to 5e-7 in the force
-  (its interpolation in θ). Between nodes the two are different interpolants
-  of the same nodal values: ~1e-5 in the force for the m12i halo (lmax = 8),
-  up to 2e-4 in the first radial segment, where the coefficients of an N-body
-  fit are noisy; a smooth triaxial model (lmax = 6) gives 3e-6.
+  coefficients to 1e-13 and Agama differs from it by 1e-7 in the force
+  (median; up to 7e-6: its interpolation in θ). Between nodes the two are
+  different interpolants of the same nodal values: 1e-6 in the force for the
+  m12i halo (lmax = 8; median), 3e-5 and up to 2e-4 in the first radial
+  segment, where the coefficients of an N-body fit are noisy; a smooth
+  triaxial model (lmax = 6) gives 3e-7 (up to 5e-5).
+- **On and next to the z axis** the force derivatives are those of the smooth
+  harmonic sum at any distance from the axis: they equal finite differences
+  of the force to ~1e-9. The chain rule in (ln r, θ, φ) loses digits as
+  eps / sin²θ and is undefined on the axis, so within 3e-5 rad of it the
+  kernel evaluates four points at that angle and corrects for the offset
+  linearly. Until 2026-12 `forceDeriv` was 15-20 % wrong on the axis (also
+  for axisymmetric files) and its error next to the axis grew as 1/sin²θ
+  (5e-4 at 1e-7 rad, a factor 4 at 1e-9 rad); the force, the potential and
+  `density()` were not affected. Agama's lmax > 2
+  evaluator is itself unusable there for second derivatives: at z = 10 kpc in
+  the m12i halo its density within 1e-8 kpc of the axis is 5.8e12 where the
+  model has 4.2e6 Msun/kpc³.
+- **Radial grids that are not uniform in ln r** (Agama's `King` export) are
+  resampled onto a uniform one from Agama's own quintic spline: force to
+  5e-8 or better. Until 2026-12 this step used a cubic through the unscaled
+  potential and the force was 1e-3 to 1e-2 off inside the King radius.
 
 Until 2026-12 the Multipole differed from Agama by much more near and beyond
 the ends of the grid, for three reasons, all fixed: the fit of the l = 0
@@ -1273,7 +1307,7 @@ The error norm departs from Agama's for `precision='float32'` components only
 
 | `method` | Scheme | In practice |
 |---|---|---|
-| `'dprkn8'` (default) | 8th-order Runge-Kutta-Nystrom for `x'' = f(x, t)` | 8 force evaluations per step (12 for `'dop853'`); at the same `accuracy`, about 6x smaller error with about 35 % fewer force evaluations than `'dop853'` in smooth potentials, and less than half the evaluations at similar error in expansions |
+| `'dprkn8'` (default) | 8th-order Runge-Kutta-Nystrom for `x'' = f(x, t)` | 8 force evaluations per step (12 for `'dop853'`); at the same `accuracy`, 3-10x smaller error for `accuracy` of 1e-8 to 1e-12 (3x larger at 1e-6) with about 35 % fewer force evaluations than `'dop853'` in smooth potentials, and less than half the evaluations at similar error in expansions |
 | `'dop853'` | 8th-order Dormand-Prince Runge-Kutta | Agama's default |
 
 ### Evolving potentials: steps end on snapshot times
@@ -1394,14 +1428,19 @@ time-dependent mass and radius, and a moving Plummer progenitor:
 
 What sets the time:
 
-- **Few orbits.** A call costs tens of ms before the first step (building
-  and uploading the tables, the launch), and one GPU thread is far slower
-  than one CPU core. Below about 10 000 orbits in a cheap potential,
+- **Few orbits.** One GPU thread is far slower than one CPU core, and a call
+  takes as long as its longest orbit does on one thread: about 11 µs per
+  force evaluation in the analytic host above, so the 100 orbits of the
+  table are set by one orbit of ~10 000 evaluations. The fixed cost of a
+  call (building and uploading the tables, the launch) is small next to
+  that: 1 ms in the analytic host, 13 ms in the m12i host below with its
+  602 expansion snapshots. Below about 10 000 orbits in a cheap potential,
   `agama.orbit` is faster; for a halo population with a few very costly
   orbits near the centre, below about 30 000 (next point).
 - **About 10 000 orbits.** The GPU is not yet full, and the call takes as
-  long as its longest orbit does on one thread (about 70 µs per force
-  evaluation in the m12i host potential). 40 000 orbits there take twice as
+  long as its longest orbit does on one thread (about 0.5 ms per force
+  evaluation in the m12i host potential in float64 for a single orbit, and
+  1-2 ms with 10 000 orbits in flight). 40 000 orbits there take twice as
   long as 10 000, not four times: put orbits that share a potential in one
   call. Orbits of uneven cost make this worse: in 10 000 orbits drawn from a
   halo distribution function in the analytic host of
@@ -1828,10 +1867,11 @@ and Agama's solver fails to converge at some of the trial values. With the
 smoothing parameter fixed to Agama's the two agree to ~1e-11.
 
 **Speed** (RTX 3080 Laptop, input in NumPy arrays, best of 9; Agama on the
-CPU): 4e6 particles take 28 ms at `lmax=0` (Agama 377 ms), 73 ms at `lmax=8`
-without symmetry (Agama 2.1 s; 47 ms with `precision="float32"`); 1e4
-particles take 5-7 ms (Agama 6-17 ms), most of it the search for the
-smoothing parameter on the CPU.
+CPU): 4e6 particles take 34 ms at `lmax=0` (14 ms when the input is already
+in CuPy arrays; Agama 390 ms), 75 ms at `lmax=8` without symmetry (Agama
+2.4 s; 47 ms with `precision="float32"`); 1e4 particles take 6-9 ms (Agama
+6-17 ms), 3 ms of it the search for the smoothing parameter on the CPU,
+whatever the number of particles.
 
 ### `fit_cylspline_gpu(pos, mass, *, mmax=6, symmetry=None, gridSizeR=25, gridSizez=25, rmin=0.0, rmax=0.0, zmin=0.0, zmax=0.0, useDerivs=False, precision="float64", G=agama.G) -> CylSplineCoefs`
 
