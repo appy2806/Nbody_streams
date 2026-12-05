@@ -126,9 +126,7 @@ def test_jacobi_radius_matches(host_cpu, host_gpu):
 
 @pytest.mark.parametrize("kind, extra", [
     ("Plummer", {}),
-    pytest.param("King", dict(W0=5, trunc=1), marks=pytest.mark.xfail(
-        strict=True, reason="MultipolePotentialGPU resamples Agama's non-log-uniform "
-        "King grid with a cubic: force errors up to 1e-2 inside the scale radius")),
+    ("King", dict(W0=5, trunc=1)),
     ("Plummer_withRcut", {}),
 ])
 def test_progenitor_potential(kind, extra):

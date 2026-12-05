@@ -414,12 +414,15 @@ backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
   float32, which changes Jacobi radii by the same relative amount.
 - In `run_restricted_nbody` the particles stay on the GPU for the whole run:
   the satellite is refitted by `fit_multipole_gpu(lmax=0)` and the bound
-  mass is summed there.  The potential updates are as many as on the CPU,
-  spread evenly over the progenitor's orbital phase (the CPU path groups the
-  steps of Agama's integrator, which amounts to nearly the same).
-- The King progenitor is Agama's King model resampled as a GPU Multipole.
-  **Known limitation:** its force is in error by 1e-3 to 1e-2 inside the
-  scale radius.  Use `prog_pot_kind='Plummer'` on the GPU where that matters.
+  mass is summed there.  The number of potential updates is counted as on
+  the CPU (steps of a `'dop853'` integration of the progenitor orbit, divided
+  by `step_size`) and the updates are spread evenly over the progenitor's
+  orbital phase; the CPU path groups the steps of Agama's integrator, which
+  amounts to nearly the same in a static host (see [Timing](#timing) for an
+  `Evolving` host).
+- The progenitor and perturber potentials are the GPU counterparts of the
+  Agama ones (King is Agama's King model as a GPU Multipole); their forces
+  agree with Agama's to better than 1e-5.
 
 ### Agreement
 
@@ -458,7 +461,7 @@ with the acceleration of its centre, `time_total=5.1`.
 | analytic | 1e5 | 4.2 | 0.65 | 0.61 |
 | m12i | 1e3 | 16.5 | 6.6 | 2.5 |
 | m12i | 1e4 | 115 | 10.2 | 2.6 |
-| m12i | 1e5 | 1201 | 39.0 | 12.0 |
+| m12i | 1e5 | 1200 (one run) | 39.0 | 12.0 |
 
 With `save_rate=100` at 1e4 particles: 0.87 s (Agama) against 0.17 s in the
 analytic host, and 9.0 s (2.7 s in float32) on the GPU in m12i.
