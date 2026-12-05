@@ -21,11 +21,7 @@ try:
 except ImportError:
     AGAMA_AVAILABLE = False
 
-from ._common import (
-    _agama_orbit,
-    _create_perturber_potential,
-    _get_prog_GalaxyModel,
-)
+from ._backend import _G_KPC_KMS_MSUN, _select_backend
 
 __all__ = [
     "create_ic_particle_spray_chen2025",
@@ -43,12 +39,13 @@ def _get_jacobi_rad_vel_mtx(
     G: float | None = None,
     t: float | np.ndarray = 0,
     eigenvalue_method: bool = True,
+    backend=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute Jacobi radius, velocity offset, and rotation matrices.
 
     Parameters
     ----------
-    pot_host : agama.Potential
+    pot_host : agama.Potential or PotentialGPU
         Host gravitational potential.
     orbit_sat : array_like, shape ``(N, 6)``
         Satellite orbit ``[x, y, z, vx, vy, vz]`` (kpc, km/s).
@@ -61,6 +58,9 @@ def _get_jacobi_rad_vel_mtx(
     eigenvalue_method : bool
         If *True*, use tidal-tensor eigenvalues; otherwise use the
         radial second derivative (faster, less accurate).
+    backend : optional
+        Backend object from :func:`._backend._select_backend`; chosen from
+        *pot_host* when omitted.
 
     Returns
     -------
@@ -71,8 +71,10 @@ def _get_jacobi_rad_vel_mtx(
     R : np.ndarray, shape ``(N, 3, 3)``
         Rotation matrices (rows: radial, azimuthal, angular-momentum).
     """
+    if backend is None:
+        backend = _select_backend(pot_host)
     if G is None:
-        G = agama.G
+        G = backend.G
 
     orbit_sat = np.asarray(orbit_sat)
     N = len(orbit_sat)
@@ -85,7 +87,7 @@ def _get_jacobi_rad_vel_mtx(
     L_mag = np.linalg.norm(L, axis=1)
     Omega_sq = (L_mag / r_sq)**2
 
-    der2 = pot_host.eval(pos, der=True, t=t)
+    der2 = backend.force_deriv(pot_host, pos, t)
 
     if eigenvalue_method:
         tidal_tensor = np.zeros((N, 3, 3))
@@ -117,7 +119,8 @@ def _get_jacobi_rad_vel_mtx(
     e_L = L / (L_mag[:, None] + 1e-50)
     e_phi = np.cross(e_L, e_r, axis=1)
     e_phi_norm = np.linalg.norm(e_phi, axis=1, keepdims=True)
-    e_phi = np.divide(e_phi, e_phi_norm, where=e_phi_norm != 0)
+    e_phi = np.divide(e_phi, e_phi_norm, out=np.zeros_like(e_phi),
+                      where=e_phi_norm != 0)
 
     R[:, 0, :] = e_r
     R[:, 1, :] = e_phi
@@ -163,7 +166,7 @@ def create_ic_particle_spray_chen2025(
     simulations (Chen et al. 2025).
     """
     if G is None:
-        G = agama.G
+        G = agama.G if AGAMA_AVAILABLE else _G_KPC_KMS_MSUN
 
     N = len(orbit_sat)
 
@@ -331,6 +334,7 @@ def create_particle_spray_stream(
     verbose: bool = False,
     accuracy_integ: float = 1e-7,
     eigenvalue_method: bool = True,
+    backend: str = 'auto',
     **kwargs: Any,
 ) -> dict[str, np.ndarray]:
     r"""Create a stellar stream using the particle-spray method.
@@ -342,8 +346,10 @@ def create_particle_spray_stream(
 
     Parameters
     ----------
-    pot_host : agama.Potential
-        Host gravitational potential.
+    pot_host : agama.Potential or PotentialGPU
+        Host gravitational potential.  Its kind selects where the stream is
+        computed (see *backend*): an ``agama.Potential`` runs on the CPU, a
+        :func:`~nbody_streams.agama_helper.PotentialGPU` on the GPU.
     initmass : float
         Initial satellite mass (M_sun, must be > 0).
     sat_cen_present : array_like, shape ``(6,)``
@@ -405,6 +411,16 @@ def create_particle_spray_stream(
         Orbit integrator accuracy.
     eigenvalue_method : bool
         Tidal-tensor eigenvalue method for Jacobi radius.
+    backend : ``'auto'``, ``'cpu'`` or ``'gpu'``
+        ``'auto'`` (default) follows *pot_host*: Agama on the CPU for an
+        ``agama.Potential``, the GPU for a ``PotentialGPU``.  ``'cpu'`` and
+        ``'gpu'`` insist on one and raise a ``TypeError`` when the host is of
+        the other kind; the host is never converted.  On the GPU the
+        progenitor, the perturber and every particle are integrated by
+        :func:`nbody_streams.orbit` (same release points and random offsets
+        for the same ``seed``; orbits agree with the CPU path to the
+        integration accuracy), which pays off from about 10^4 particles, and
+        in any host built from Multipole / CylSpline expansions.
     **kwargs
         Extra keyword arguments.  The following key is consumed here:
 
@@ -449,12 +465,6 @@ def create_particle_spray_stream(
     condition generation, enabling different spray algorithms or modifications 
     to the Chen et al. (2025) approach.
     """
-    if not AGAMA_AVAILABLE:
-        raise ImportError(
-            "Agama is required for particle spray. "
-            "Install with: pip install agama"
-        )
-
     # --- Input validation ---
     sat_cen_present = np.asarray(sat_cen_present, dtype=float)
     if sat_cen_present.shape != (6,):
@@ -482,6 +492,8 @@ def create_particle_spray_stream(
     if add_perturber is None:
         add_perturber = {'mass': 0, 'scaleRadius': 0.05}
 
+    be = _select_backend(pot_host, backend)
+
     N = num_particles // 2 + 1
 
     # --- Perturber (optional) ---
@@ -489,13 +501,10 @@ def create_particle_spray_stream(
     # the progenitor orbit — the subhalo's gravity is self-consistently present
     # during orbit rewinding and particle stripping.
     if add_perturber['mass'] > 0:
-        pot_perturber_moving = _create_perturber_potential(
-            add_perturber, pot_host, time_total, time_end,
-            t_window=add_perturber.get('time_window', None),
-            trunc_nfw=add_perturber.get('trunc_nfw', True),
-            verbose=verbose,
+        pot_perturber_moving = be.perturber(
+            add_perturber, pot_host, time_total, time_end, verbose=verbose,
         )
-        pot_host_eff = agama.Potential(pot_host, pot_perturber_moving)
+        pot_host_eff = be.composite(pot_host, pot_perturber_moving)
     else:
         pot_host_eff = pot_host
 
@@ -505,7 +514,7 @@ def create_particle_spray_stream(
             f"Rewinding progenitor orbit: t=[{time_end - time_total:.3f}, {time_end:.3f}] "
             f"({time_total:.3f} Gyr look-back), N={N} steps."
         )
-    time_sat, orbit_sat = _agama_orbit(
+    time_sat, orbit_sat = be.orbit(
         ic=sat_cen_present, potential=pot_host_eff,
         time=-time_total, timestart=time_end, trajsize=N,
     )
@@ -521,21 +530,17 @@ def create_particle_spray_stream(
             f"Building {prog_pot_kind} progenitor potential "
             f"(mass={initmass:.3e} M_sun, r_s={scaleradius:.3f} kpc{dissolve_str})."
         )
-    pot_sat = _get_prog_GalaxyModel(
-        initmass, scaleradius, prog_pot_kind,
-        return_DistribFunc=False, **kwargs,
-    )
-    sat_moving_kwargs: dict = dict(
-        potential=pot_sat,
-        center=np.column_stack([time_sat, orbit_sat]),
-    )
+    pot_sat = be.progenitor(initmass, scaleradius, prog_pot_kind, **kwargs)
+    sat_scale = None
     if dissolve_progenitor:
-        sat_moving_kwargs['scale'] = np.array([
+        sat_scale = np.array([
             [time_end - time_total, 1.0, 1.0],
             [time_end,              0.0, 1.0],
         ])
-    pot_sat_moving = agama.Potential(**sat_moving_kwargs)
-    pot_total = agama.Potential(pot_host_eff, pot_sat_moving)
+    pot_sat_moving = be.moving(
+        pot_sat, np.column_stack([time_sat, orbit_sat]), scale=sat_scale,
+    )
+    pot_total = be.composite(pot_host_eff, pot_sat_moving)
 
     # --- Stripping times ---
     if time_stripping is None:
@@ -602,7 +607,7 @@ def create_particle_spray_stream(
         )
     rj, vj, R = _get_jacobi_rad_vel_mtx(
         pot_host_eff, orbit_strip, initmass,
-        t=time_stripping, eigenvalue_method=eigenvalue_method,
+        t=time_stripping, eigenvalue_method=eigenvalue_method, backend=be,
     )
 
     method_args = {
@@ -637,19 +642,15 @@ def create_particle_spray_stream(
         prog_xv = prog_interp(save_times)
 
         # --- Integrate all stream particles ---
-        result = agama.orbit(
+        # Sampled at the common save_times; NaN before a particle's release.
+        part_xv = be.orbit_sampled(
             potential=pot_total,
             ic=ic_stream[:-2],
             timestart=time_seed[:-2],
             time=time_end - time_seed[:-2],
-            dtype=object, # Agama's inbuild trajectory interpolator. 
+            save_times=save_times,
             accuracy=accuracy_integ,
             verbose=verbose,
-        )
-
-        # ======== Particle Trajectory from the interpolator ========
-        part_xv = np.stack(
-            [orbit(save_times) for orbit in result], axis=0,
         )
 
     else:
@@ -659,7 +660,7 @@ def create_particle_spray_stream(
                 f"Integrating {len(ic_stream) - 2} stream particles "
                 f"to t={time_end:.3f} (single snapshot)."
             )
-        _, traj = _agama_orbit(
+        _, traj = be.orbit(
             potential=pot_total,
             ic=ic_stream[:-2],
             timestart=time_seed[:-2],

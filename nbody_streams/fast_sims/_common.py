@@ -396,56 +396,8 @@ def _find_prog_pot_Nparticles(
 # Perturber potential builder (shared by spray & restricted)
 # ---------------------------------------------------------------------------
 
-def _create_perturber_potential(
-    add_perturber: dict,
-    pot_host,
-    time_total: float,
-    time_end: float,
-    t_window: float | None = None,
-    trunc_nfw: bool = True,
-    verbose: bool = False,
-) -> Any:
-    """Build a moving NFW perturber potential on a self-consistent orbit.
-
-    The perturber is always rewound from its impact phase-space to the
-    simulation start, then integrated forward to present day — so the full
-    trajectory is available regardless of *t_window*.
-
-    By default the subhalo mass is on for the **entire** integration.  If
-    *t_window* is supplied, the mass is instead active only within a window of
-    full width *t_window* centred on ``time_impact``, i.e. the mass is on
-    from ``time_impact - t_window/2`` to ``time_impact + t_window/2`` and zero
-    outside that interval.
-
-    Parameters
-    ----------
-    add_perturber : dict
-        Must contain ``'mass'``, ``'scaleRadius'``, ``'w_subhalo_impact'``,
-        and ``'time_impact'``.
-    pot_host : agama.Potential
-        Host potential for the perturber orbit.
-    time_total, time_end : float
-        Simulation time span and end epoch (kpc/(km/s) ~Gyr).
-    t_window : float, optional
-        Full duration of the mass-on window (same units as *time_impact*).
-        The mass turns on at ``time_impact - t_window/2`` and off at
-        ``time_impact + t_window/2``.  Both edges are clipped to the
-        simulation bounds ``[time_end - time_total, time_end]``:
-        if the turn-on edge falls before the simulation start the mass is
-        on from the very beginning; if the turn-off edge falls at or beyond
-        ``time_end`` the mass stays on for the remainder of the simulation
-        (no turn-off transition is added).  If *None* (default) the mass is
-        on for the entire integration.
-    trunc_nfw : bool
-        Whether to use Agama style truncated at 10 rs NFW profile.
-    verbose : bool
-        Print status messages.
-
-    Returns
-    -------
-    pot_perturber_moving : agama.Potential
-        Time-dependent NFW potential centred on the perturber trajectory.
-    """
+def _validate_perturber(add_perturber: dict) -> tuple[np.ndarray, float]:
+    """Check the ``add_perturber`` dict; returns ``(w_subhalo_impact, time_impact)``."""
     required_keys = ['w_subhalo_impact', 'time_impact']
     for key in required_keys:
         if key not in add_perturber:
@@ -462,24 +414,20 @@ def _create_perturber_potential(
     time_impact = add_perturber['time_impact']
     if not isinstance(time_impact, (int, float)) or not np.isfinite(time_impact):
         raise TypeError("time_impact must be a finite scalar (Gyr).")
+    return w_subhalo_impact, time_impact
 
+
+def _perturber_scale_table(
+    add_perturber: dict,
+    time_total: float,
+    time_end: float,
+    t_window: float | None = None,
+    verbose: bool = False,
+) -> np.ndarray:
+    """``[t, mass scale, radius scale]`` table that switches the perturber's
+    mass on and off; see :func:`_create_perturber_potential` for *t_window*."""
+    time_impact = add_perturber['time_impact']
     t_start = time_end - time_total  # simulation start time
-
-    # Always integrate the full orbit: rewind from impact to sim start, then forward.
-    w_subhalo_init = _agama_orbit(
-        potential=pot_host,
-        ic=w_subhalo_impact,
-        time=t_start - time_impact,   # negative -> rewind
-        timestart=time_impact,
-        trajsize=1,
-    )[1][0]
-    traj_perturber = np.column_stack(_agama_orbit(
-        potential=pot_host,
-        ic=w_subhalo_init,
-        time=time_total,
-        timestart=t_start,
-        trajsize=0,
-    ))
 
     eps = 1e-5  # sharp step without cubic spline ringing
 
@@ -542,6 +490,82 @@ def _create_perturber_potential(
                 f"ON in window [{on_str}, {off_str}] "
                 f"(impact at t={time_impact:.3f})."
             )
+    return scale_table
+
+
+def _create_perturber_potential(
+    add_perturber: dict,
+    pot_host,
+    time_total: float,
+    time_end: float,
+    t_window: float | None = None,
+    trunc_nfw: bool = True,
+    verbose: bool = False,
+) -> Any:
+    """Build a moving NFW perturber potential on a self-consistent orbit.
+
+    The perturber is always rewound from its impact phase-space to the
+    simulation start, then integrated forward to present day — so the full
+    trajectory is available regardless of *t_window*.
+
+    By default the subhalo mass is on for the **entire** integration.  If
+    *t_window* is supplied, the mass is instead active only within a window of
+    full width *t_window* centred on ``time_impact``, i.e. the mass is on
+    from ``time_impact - t_window/2`` to ``time_impact + t_window/2`` and zero
+    outside that interval.
+
+    Parameters
+    ----------
+    add_perturber : dict
+        Must contain ``'mass'``, ``'scaleRadius'``, ``'w_subhalo_impact'``,
+        and ``'time_impact'``.
+    pot_host : agama.Potential
+        Host potential for the perturber orbit.
+    time_total, time_end : float
+        Simulation time span and end epoch (kpc/(km/s) ~Gyr).
+    t_window : float, optional
+        Full duration of the mass-on window (same units as *time_impact*).
+        The mass turns on at ``time_impact - t_window/2`` and off at
+        ``time_impact + t_window/2``.  Both edges are clipped to the
+        simulation bounds ``[time_end - time_total, time_end]``:
+        if the turn-on edge falls before the simulation start the mass is
+        on from the very beginning; if the turn-off edge falls at or beyond
+        ``time_end`` the mass stays on for the remainder of the simulation
+        (no turn-off transition is added).  If *None* (default) the mass is
+        on for the entire integration.
+    trunc_nfw : bool
+        Whether to use Agama style truncated at 10 rs NFW profile.
+    verbose : bool
+        Print status messages.
+
+    Returns
+    -------
+    pot_perturber_moving : agama.Potential
+        Time-dependent NFW potential centred on the perturber trajectory.
+    """
+    w_subhalo_impact, time_impact = _validate_perturber(add_perturber)
+
+    t_start = time_end - time_total  # simulation start time
+
+    # Always integrate the full orbit: rewind from impact to sim start, then forward.
+    w_subhalo_init = _agama_orbit(
+        potential=pot_host,
+        ic=w_subhalo_impact,
+        time=t_start - time_impact,   # negative -> rewind
+        timestart=time_impact,
+        trajsize=1,
+    )[1][0]
+    traj_perturber = np.column_stack(_agama_orbit(
+        potential=pot_host,
+        ic=w_subhalo_init,
+        time=time_total,
+        timestart=t_start,
+        trajsize=0,
+    ))
+
+    scale_table = _perturber_scale_table(
+        add_perturber, time_total, time_end, t_window=t_window, verbose=verbose,
+    )
 
     nfw_params = dict(
         mass=add_perturber['mass'],
