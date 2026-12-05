@@ -28,7 +28,6 @@
   "57": "Generate num_pts points on a sphere using the Fibonacci spiral.      Points are",
   "58": "Implementation internals",
   "60": "computeMultipoles.cu",
-  "61": "TreeGPU",
   "65": "_find_cudart",
   "66": ".alloc",
   "67": "make_df_force_extra",
@@ -166,7 +165,6 @@
   "287": "tree_gravity_gpu",
   "288": "TreeGPU handle",
   "290": "Reading API",
-  "291": "[2.3.0] - 2026-05-12",
   "293": "timing_sweep.py",
   "302": "__init__.py",
   "308": "Species dataclass"
