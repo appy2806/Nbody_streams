@@ -496,6 +496,10 @@ How to read these numbers:
   GPU and 3 s in Agama.
 - This card runs float64 at 1/64 of its float32 rate.  GPUs with full-rate
   float64 have not been measured.
+- The absolute times depend on the state of the laptop (power limit,
+  temperature): a repeat of some rows later the same day ran 1.4 times
+  slower on both the CPU and the GPU, with the same ratios (1e5 spray
+  particles in the analytic host: 5.9 s against 0.96 s).
 
 ---
 
