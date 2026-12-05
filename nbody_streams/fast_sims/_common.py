@@ -149,6 +149,7 @@ def _dynamical_friction_acceleration(
     fixed_ln_lambda: float = 3.0,
     core_gamma: float = 0.0,
     r_core: float = 1.0,
+    backend=None,
 ) -> np.ndarray:
     """Compute Chandrasekhar dynamical-friction acceleration.
 
@@ -172,6 +173,9 @@ def _dynamical_friction_acceleration(
         Power-law index for core-stalling suppression (0 = standard cusp).
     r_core : float
         Core radius (kpc) for the suppression factor.
+    backend : optional
+        Backend object (``fast_sims._backend``) that evaluates *pot_host*;
+        ``None`` for an ``agama.Potential``.
 
     Returns
     -------
@@ -184,7 +188,8 @@ def _dynamical_friction_acceleration(
     if r < 1e-6 or v < 1e-6:
         return np.zeros_like(vel)
 
-    rho = pot_host.density(pos, t=t)
+    G = agama.G if backend is None else backend.G
+    rho = pot_host.density(pos, t=t) if backend is None else backend.density1(pot_host, pos, t)
     sig = sigma_r_func(r)
     X = v / (np.sqrt(2) * sig)
 
@@ -193,14 +198,14 @@ def _dynamical_friction_acceleration(
         ln_lambda = fixed_ln_lambda
     else:
         b_max = r
-        b_min = agama.G * mass / (v**2)
+        b_min = G * mass / (v**2)
         Lambda = b_max / (b_min + 1e-9)
         ln_lambda = np.log(np.maximum(Lambda, 1.1))
 
     # Chandrasekhar formula
     term_bracket = special.erf(X) - 2.0 / np.sqrt(np.pi) * X * np.exp(-X**2)
     force_magnitude = (
-        4 * np.pi * agama.G**2 * mass * rho * ln_lambda * term_bracket
+        4 * np.pi * G**2 * mass * rho * ln_lambda * term_bracket
     ) / v**2
 
     # Core stalling (Read+2006, Petts+2016)
@@ -223,6 +228,8 @@ def _integrate_orbit_with_dynamical_friction(
     time_end: float,
     pot_for_dynFric_sigma=None,
     trajsize: int = 0,
+    backend=None,
+    frictionless: tuple | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Integrate a satellite orbit with optional dynamical friction.
 
@@ -244,6 +251,12 @@ def _integrate_orbit_with_dynamical_friction(
         Potential for the velocity-dispersion profile.
     trajsize : int
         Number of trajectory points (0 = all adaptive steps).
+    backend : optional
+        Backend object (``fast_sims._backend``) that evaluates *pot_host*;
+        ``None`` for an ``agama.Potential``.
+    frictionless : (times, orbit), optional
+        The orbit without friction, when the caller has it already; its
+        times are the ones the result is sampled at.
 
     Returns
     -------
@@ -252,10 +265,13 @@ def _integrate_orbit_with_dynamical_friction(
     orbit : np.ndarray, shape ``(len(times), 6)``
         Trajectory.
     """
-    time_sat, orbit_sat = _agama_orbit(
-        ic=ic, potential=pot_host,
-        time=-time_total, timestart=time_end, trajsize=trajsize,
-    )
+    if frictionless is not None:
+        time_sat, orbit_sat = frictionless
+    else:
+        time_sat, orbit_sat = _agama_orbit(
+            ic=ic, potential=pot_host,
+            time=-time_total, timestart=time_end, trajsize=trajsize,
+        )
 
     if mass == 0:
         return time_sat, orbit_sat
@@ -264,8 +280,10 @@ def _integrate_orbit_with_dynamical_friction(
 
     def equations_of_motion(t: float, xv: np.ndarray) -> np.ndarray:
         pos, vel = xv[:3], xv[3:6]
-        acc = pot_host.force(pos, t=t) + _dynamical_friction_acceleration(
-            pos, vel, pot_host, mass, sigma_r_func, t=t,
+        force = (pot_host.force(pos, t=t) if backend is None
+                 else backend.force1(pot_host, pos, t))
+        acc = force + _dynamical_friction_acceleration(
+            pos, vel, pot_host, mass, sigma_r_func, t=t, backend=backend,
         )
         return np.hstack((vel, acc))
 

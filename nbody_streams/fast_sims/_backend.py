@@ -25,6 +25,7 @@ from ._common import (
     _agama_orbit,
     _create_perturber_potential,
     _get_prog_GalaxyModel,
+    _integrate_orbit_with_dynamical_friction,
     _perturber_scale_table,
     _validate_perturber,
 )
@@ -77,6 +78,11 @@ def _select_backend(pot_host, backend: str = "auto"):
 
 class _CPUBackend:
     name = "cpu"
+    xp = np                         # array module the particles live in
+
+    @staticmethod
+    def to_host(a):
+        return np.asarray(a)
 
     @property
     def G(self) -> float:
@@ -127,6 +133,59 @@ class _CPUBackend:
         ``[dFx/dx, dFy/dy, dFz/dz, dFx/dy, dFy/dz, dFz/dx]``."""
         return pot.eval(pos, der=True, t=t)
 
+    # -- single points (dynamical friction) ----------------------------------
+    def force1(self, pot, pos, t):
+        return pot.force(pos, t=t)
+
+    def density1(self, pot, pos, t):
+        return pot.density(pos, t=t)
+
+    # -- restricted N-body ---------------------------------------------------
+    def progenitor_orbit(self, ic, pot, time_total, time_end, forward, step_size,
+                         dyn_mass=0.0, pot_sigma=None):
+        """Progenitor trajectory in forward-time order and the times at which
+        the satellite potential is updated: ``(times, orbit, edges)``.
+
+        The trajectory is sampled at the integrator's own steps and the
+        potential is updated every *step_size* of them.
+        """
+        if forward:
+            times, orbit = _agama_orbit(
+                ic=ic, potential=pot, time=time_total,
+                timestart=time_end - time_total, trajsize=0,
+            )
+        else:
+            times, orbit = _integrate_orbit_with_dynamical_friction(
+                ic, pot, dyn_mass, time_total, time_end, pot_sigma,
+            )
+            times, orbit = times[::-1], orbit[::-1]
+        edges = np.asarray(times[::step_size])
+        if edges[-1] != times[-1]:
+            edges = np.append(edges, times[-1])
+        return times, orbit, edges
+
+    def fit_satellite(self, pos, masses):
+        """Spherical (l = 0) Multipole of the particles around the origin."""
+        import agama
+        return agama.Potential(type='multipole', particles=(pos, masses), symmetry='s')
+
+    def potential(self, pot, pos):
+        return pot.potential(pos)
+
+    def integrate_chunk(self, pot, xv, t_begin, t_end, sample_times, trajsize,
+                        accuracy, verbose=False):
+        """Advance all particles from *t_begin* to *t_end*.
+
+        Returns ``(xv_end, times, traj)``: the trajectory on *trajsize*
+        regular times of the chunk (the driver interpolates it to the save
+        times afterwards; *sample_times* is not used on this backend).
+        """
+        times, traj = _agama_orbit(
+            ic=xv, potential=pot, trajsize=trajsize, verbose=verbose,
+            time=t_end - t_begin, timestart=t_begin, accuracy=accuracy,
+        )
+        return traj[:, -1], times[0], traj
+
 
 # ---------------------------------------------------------------------------
 # GPU: PotentialGPU + nbody_streams.orbit
@@ -135,6 +194,16 @@ class _CPUBackend:
 class _GPUBackend:
     name = "gpu"
     G = _G_KPC_KMS_MSUN
+
+    @property
+    def xp(self):
+        from ..agama_helper._cupy import cp
+        return cp
+
+    @staticmethod
+    def to_host(a):
+        from ..agama_helper._cupy import cp
+        return cp.asnumpy(a)
 
     # Finite-difference step of force_deriv(), as a fraction of the distance
     # from the origin.  The 4th-order formula leaves a truncation error of
@@ -201,16 +270,7 @@ class _GPUBackend:
         w_init = self.orbit(potential=pot_host, ic=w_impact,
                             time=t_start - time_impact, timestart=time_impact,
                             trajsize=1)[1][0]
-        npts = self._TRAJ_MIN
-        while True:
-            times, traj = self.orbit(potential=pot_host, ic=w_init, time=time_total,
-                                     timestart=t_start, trajsize=npts)
-            rate = np.linalg.norm(traj[:, 3:6], axis=1) / np.maximum(
-                np.linalg.norm(traj[:, :3], axis=1), 1e-300)
-            need = int(np.ceil(time_total * float(rate.max()) / self._TRAJ_RAD)) + 1
-            if need <= npts or npts >= self._TRAJ_MAX:
-                break
-            npts = min(max(need, 2 * npts), self._TRAJ_MAX)
+        times, traj, _ = self.dense_orbit(pot_host, w_init, time_total, t_start)
         scale_table = _perturber_scale_table(
             add_perturber, time_total, time_end,
             t_window=add_perturber.get('time_window', None), verbose=verbose)
@@ -234,10 +294,99 @@ class _GPUBackend:
             output_times=output_times, _tables=self.tables(potential))
         return times, traj
 
+    def dense_orbit(self, pot, ic, time, timestart, method="dprkn8", accuracy=1e-8):
+        """One orbit sampled finely enough for a centre table: at least
+        ``1 / _TRAJ_RAD`` points per radian of its fastest motion.  Returns
+        ``(times, trajectory, nsteps)`` in the order of integration."""
+        from ..agama_helper._orbit import _orbit_impl
+        npts = self._TRAJ_MIN
+        while True:
+            times, traj, info = _orbit_impl(pot, ic, time, timestart, npts, accuracy,
+                                            method=method, _tables=self.tables(pot))
+            rate = np.linalg.norm(traj[:, 3:6], axis=1) / np.maximum(
+                np.linalg.norm(traj[:, :3], axis=1), 1e-300)
+            need = int(np.ceil(abs(time) * float(rate.max()) / self._TRAJ_RAD)) + 1
+            if need <= npts or npts >= self._TRAJ_MAX:
+                return times, traj, int(info["nsteps"][0])
+            npts = min(max(need, 2 * npts), self._TRAJ_MAX)
+
     def orbit_sampled(self, potential, ic, timestart, time, save_times,
                       accuracy, verbose=False):
         return self.orbit(potential=potential, ic=ic, time=time, timestart=timestart,
                           accuracy=accuracy, output_times=save_times)[1]
+
+    # -- single points (dynamical friction) ----------------------------------
+    def force1(self, pot, pos, t):
+        cp = self.xp
+        xyz = cp.asarray(np.asarray(pos, dtype=np.float64).reshape(1, 3))
+        return cp.asnumpy(pot.force(xyz, t=float(t)))[0]
+
+    def density1(self, pot, pos, t):
+        cp = self.xp
+        xyz = cp.asarray(np.asarray(pos, dtype=np.float64).reshape(1, 3))
+        return float(cp.asnumpy(pot.density(xyz, t=float(t))).ravel()[0])
+
+    # -- restricted N-body ---------------------------------------------------
+    def progenitor_orbit(self, ic, pot, time_total, time_end, forward, step_size,
+                         dyn_mass=0.0, pot_sigma=None):
+        """Progenitor trajectory in forward-time order and the times at which
+        the satellite potential is updated: ``(times, orbit, edges)``.
+
+        The trajectory is a dense table (see :meth:`dense_orbit`).  The
+        number of updates follows the CPU rule, one per *step_size* steps of
+        the 'dop853' integrator at Agama's default accuracy, and the updates
+        are spaced evenly in the progenitor's orbital phase
+        (``int |v| / r dt``), which is where an adaptive integrator puts its
+        steps: closer together near pericentre.  In an ``Evolving`` host the
+        steps also end on the snapshot times, so there are more of them, and
+        more updates, than Agama's integrator would give.
+        """
+        if forward:
+            times, orbit, nsteps = self.dense_orbit(
+                pot, ic, time_total, time_end - time_total, method="dop853")
+        else:
+            times, orbit, nsteps = self.dense_orbit(
+                pot, ic, -time_total, time_end, method="dop853")
+            if dyn_mass != 0:
+                _, orbit = _integrate_orbit_with_dynamical_friction(
+                    ic, pot, dyn_mass, time_total, time_end, pot_sigma,
+                    backend=self, frictionless=(times, orbit),
+                )
+            times, orbit = times[::-1], orbit[::-1]
+        rate = np.linalg.norm(orbit[:, 3:6], axis=1) / np.maximum(
+            np.linalg.norm(orbit[:, :3], axis=1), 1e-300)
+        phase = np.concatenate([[0.0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(times))])
+        n_chunks = max(1, int(np.ceil(nsteps / step_size)))
+        edges = np.interp(np.linspace(0.0, phase[-1], n_chunks + 1), phase, times)
+        edges[0], edges[-1] = times[0], times[-1]
+        return times, orbit, edges
+
+    def fit_satellite(self, pos, masses):
+        """Spherical (l = 0) Multipole of the particles around the origin."""
+        from ..agama_helper import fit_multipole_gpu
+        from ..agama_helper._potential import MultipolePotentialGPU
+        return MultipolePotentialGPU(fit_multipole_gpu(pos, masses, lmax=0, symmetry='s'))
+
+    def potential(self, pot, pos):
+        return pot.potential(pos)
+
+    def integrate_chunk(self, pot, xv, t_begin, t_end, sample_times, trajsize,
+                        accuracy, verbose=False):
+        """Advance all particles from *t_begin* to *t_end*.
+
+        Returns ``(xv_end, times, samples)``: the particles at the
+        *sample_times* inside the chunk, taken from the integrator's dense
+        output (*trajsize* is not used on this backend).  Everything stays
+        on the GPU.
+        """
+        from ..agama_helper._orbit import _orbit_impl
+        cp = self.xp
+        ts = np.asarray(sample_times, dtype=np.float64)
+        # the last output time is the end of the chunk: the state to go on from
+        out_t = ts if ts.size and ts[-1] >= t_end else np.append(ts, t_end)
+        _, traj, _ = _orbit_impl(pot, xv, t_end - t_begin, t_begin, 1, accuracy,
+                                 output_times=out_t)
+        return cp.ascontiguousarray(traj[:, -1]), ts, traj[:, :ts.size]
 
     # -- force derivatives --------------------------------------------------
     def force(self, pot, pos, t):

@@ -236,6 +236,150 @@ class TestRunRestrictedNbody:
             )
 
 
+    def test_single_snapshot_bound_mass(self, pot_host):
+        """save_rate=1: the final particles and the final bound mass."""
+        from nbody_streams.fast_sims import run_restricted_nbody
+
+        result = run_restricted_nbody(
+            pot_host, PROG_MASS, SAT_XV, scaleradius=PROG_SCALE, num_particles=150,
+            time_total=0.5, time_end=TIME_END, step_size=20, save_rate=1,
+            prog_pot_kind='Plummer', seed=3,
+        )
+        assert result['part_xv'].shape == (150, 6)
+        assert np.ndim(result['bound_mass']) == 0
+        assert 0.0 <= result['bound_mass'] <= PROG_MASS
+
+    def test_seed_makes_the_sampling_reproducible(self, pot_host):
+        from nbody_streams.fast_sims import run_restricted_nbody
+
+        kw = dict(scaleradius=PROG_SCALE, num_particles=120, time_total=0.3,
+                  time_end=TIME_END, step_size=20, save_rate=3, prog_pot_kind='Plummer')
+        a = run_restricted_nbody(pot_host, PROG_MASS, SAT_XV, seed=7, **kw)
+        b = run_restricted_nbody(pot_host, PROG_MASS, SAT_XV, seed=7, **kw)
+        c = run_restricted_nbody(pot_host, PROG_MASS, SAT_XV, seed=8, **kw)
+        assert np.array_equal(a['part_xv'], b['part_xv'])
+        assert not np.array_equal(a['part_xv'], c['part_xv'])
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  Restricted N-body: per-particle masses and species                    ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+DWARF_MASS = 1e8            # Msun
+DWARF_SCALE = 0.5           # kpc
+
+
+def _dwarf(n, seed=1):
+    """Plummer satellite of n particles around SAT_XV (equal masses)."""
+    pot = agama.Potential(type='Plummer', mass=DWARF_MASS, scaleRadius=DWARF_SCALE)
+    df = agama.DistributionFunction(type='quasispherical', potential=pot)
+    agama.setRandomSeed(seed)
+    xv, m = agama.GalaxyModel(pot, df).sample(n)
+    return xv + SAT_XV, m
+
+
+class TestRestrictedNbodySpecies:
+    KW = dict(time_total=1.0, time_end=TIME_END, step_size=10, save_rate=6,
+              trajsize_each_step=6)
+
+    def _run(self, pot_host, xv, initmass=None, **kw):
+        from nbody_streams.fast_sims import run_restricted_nbody
+        return run_restricted_nbody(pot_host, initmass, SAT_XV, xv_init=xv,
+                                    **{**self.KW, **kw})
+
+    def test_masses_equal_to_the_default_change_nothing(self, pot_host):
+        xv, _ = _dwarf(600)
+        ref = self._run(pot_host, xv, initmass=DWARF_MASS)
+        # the same numbers: orbits inside the satellite are chaotic, so a
+        # difference in the last digit of a mass would show
+        out = self._run(pot_host, xv, masses=np.full(600, DWARF_MASS / 600))
+        assert np.array_equal(out['part_xv'], ref['part_xv'])
+        assert np.allclose(out['bound_mass'], ref['bound_mass'], rtol=1e-12)
+        assert 'species' not in out and 'bound_mass_species' not in out
+
+    def test_two_species_of_one_kind(self, pot_host):
+        """Splitting the particles into two species changes nothing but the
+        bookkeeping, and the species add up to the total."""
+        from nbody_streams import Species
+        xv, m = _dwarf(600)
+        ref = self._run(pot_host, xv, masses=m)
+        out = self._run(pot_host, xv, species=[
+            Species.dark(N=400, mass=m[0]), Species.star(N=200, mass=m[400:])])
+        assert np.array_equal(out['part_xv'], ref['part_xv'])
+        assert np.array_equal(out['bound_mass'], ref['bound_mass'])
+        assert out['species'] == {'dark': (0, 400), 'star': (400, 600)}
+        total = out['bound_mass_species']['dark'] + out['bound_mass_species']['star']
+        # each history is interpolated and capped on its own
+        assert np.allclose(total, out['bound_mass'], rtol=0.02)
+        for name in ('dark', 'star'):
+            frac = out['bound_fraction_species'][name]
+            assert frac.shape == (6,) and frac[0] == 1.0
+            assert np.all((frac >= 0) & (frac <= 1))
+            assert out['bound_mass_species'][name].shape == (6,)
+
+    def test_tracers_follow_and_do_not_pull(self, pot_host):
+        """Massless stars inside a dark-matter satellite: the dark matter
+        evolves as if they were not there, and a tracer that starts on top
+        of a dark particle stays on top of it."""
+        from nbody_streams import Species
+        xv, m = _dwarf(500)
+        alone = self._run(pot_host, xv, masses=m)
+        stars = xv[:150].copy()                         # copies of dark particles
+        both = self._run(pot_host, np.vstack([xv, stars]), species=[
+            Species.dark(N=500, mass=m), Species.star(N=150, mass=0.0)])
+        assert np.array_equal(both['part_xv'][:500], alone['part_xv'])
+        assert np.array_equal(both['part_xv'][500:], alone['part_xv'][:150])
+        assert np.allclose(both['bound_mass'], alone['bound_mass'], rtol=1e-12)
+        assert np.all(both['bound_mass_species']['star'] == 0.0)
+        assert np.allclose(both['bound_mass_species']['dark'], both['bound_mass'], rtol=1e-12)
+        fs = both['bound_fraction_species']['star']
+        assert fs[0] == 1.0 and np.all((fs >= 0) & (fs <= 1)) and fs[-1] < 1.0
+        # masses= with zeros is the same run without the bookkeeping
+        same = self._run(pot_host, np.vstack([xv, stars]),
+                         masses=np.concatenate([m, np.zeros(150)]))
+        assert np.array_equal(same['part_xv'], both['part_xv'])
+
+    def test_compact_stars_stay_bound_longer(self, pot_host):
+        """Stars deep in the dark-matter potential are stripped later."""
+        from nbody_streams import Species
+        xv, m = _dwarf(1500)
+        rng = np.random.default_rng(2)
+        stars = SAT_XV + rng.standard_normal((300, 6)) * np.array([0.08] * 3 + [3.0] * 3)
+        out = self._run(pot_host, np.vstack([xv, stars]), time_total=2.0, save_rate=9,
+                        species=[Species.dark(N=1500, mass=m), Species.star(N=300, mass=0.0)])
+        fd = out['bound_fraction_species']['dark']
+        fs = out['bound_fraction_species']['star']
+        assert fd[-1] < 0.9 and fs[-1] > fd[-1]
+
+    def test_bad_masses_and_species(self, pot_host):
+        from nbody_streams import Species
+        xv, m = _dwarf(60)
+        with pytest.raises(ValueError, match="not both"):
+            self._run(pot_host, xv, masses=m, species=[Species.dark(N=60, mass=1.0)])
+        with pytest.raises(ValueError, match="shape"):
+            self._run(pot_host, xv, masses=m[:50])
+        with pytest.raises(ValueError, match="non-negative"):
+            self._run(pot_host, xv, masses=-m)
+        with pytest.raises(ValueError, match="At least one particle"):
+            self._run(pot_host, xv, masses=np.zeros(60))
+        with pytest.raises(ValueError, match="hold 50 particles"):
+            self._run(pot_host, xv, species=[Species.dark(N=50, mass=1.0)])
+        with pytest.raises(ValueError, match="unique"):
+            self._run(pot_host, xv, species=[Species.dark(N=30, mass=1.0),
+                                             Species.dark(N=30, mass=1.0)])
+        with pytest.raises(TypeError, match="Species"):
+            self._run(pot_host, xv, species=['dark'])
+        with pytest.raises(ValueError, match="does not match"):
+            self._run(pot_host, xv, initmass=2 * DWARF_MASS, masses=m)
+        with pytest.raises(ValueError, match="initmass is required"):
+            self._run(pot_host, xv)
+        from nbody_streams.fast_sims import run_restricted_nbody
+        with pytest.raises(ValueError, match="describe the particles of xv_init"):
+            run_restricted_nbody(pot_host, DWARF_MASS, SAT_XV, scaleradius=DWARF_SCALE,
+                                 masses=m)
+        with pytest.raises(ValueError, match="initmass is required"):
+            run_restricted_nbody(pot_host, None, SAT_XV, scaleradius=DWARF_SCALE)
+
+
 # ╔══════════════════════════════════════════════════════════════════════════╗
 # ║  IC generators (unit-level)                                            ║
 # ╚══════════════════════════════════════════════════════════════════════════╝

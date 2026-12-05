@@ -288,3 +288,184 @@ def test_gpu_backend_without_agama_objects(host_gpu, monkeypatch):
     assert np.array_equal(out["part_xv"], ref["part_xv"])
     with pytest.raises(ImportError, match="tabulated by Agama"):
         _spray(host_gpu, prog_pot_kind="King")
+
+
+# ---------------------------------------------------------------------------
+# 3. Restricted N-body
+# ---------------------------------------------------------------------------
+
+DWARF_MASS = 1e8            # Msun
+DWARF_SCALE = 0.5           # kpc
+
+
+def _dwarf(n, seed=1):
+    """Plummer satellite of n particles around SAT_XV (equal masses)."""
+    pot = agama.Potential(type='Plummer', mass=DWARF_MASS, scaleRadius=DWARF_SCALE)
+    df = agama.DistributionFunction(type='quasispherical', potential=pot)
+    agama.setRandomSeed(seed)
+    xv, m = agama.GalaxyModel(pot, df).sample(n)
+    return xv + SAT_XV, m
+
+
+def _rnb(pot, initmass=DWARF_MASS, **kw):
+    args = dict(sat_cen_present=SAT_XV, time_total=TIME_TOTAL, time_end=TIME_END,
+                step_size=10, save_rate=13)
+    args.update(kw)
+    return fast_sims.run_restricted_nbody(pot, initmass, **args)
+
+
+def _radii(res, k):
+    return np.linalg.norm(res["part_xv"][:, k, :3] - res["prog_xv"][k, :3], axis=1)
+
+
+def test_rnb_update_times(host_cpu, host_gpu):
+    """The GPU updates the satellite about as often as the CPU (the same
+    rule on the same stepper), at times spread over the orbital phase."""
+    tc, oc, ec = B._CPUBackend().progenitor_orbit(SAT_XV, host_cpu, 3.0, TIME_END, False, 10)
+    tg, og, eg = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
+    assert eg[0] == tg[0] == TIME_END - 3.0 and eg[-1] == tg[-1] == TIME_END
+    assert np.all(np.diff(eg) > 0) and np.all(np.diff(tg) > 0)
+    assert abs(len(eg) - len(ec)) <= 0.15 * len(ec)
+    # the orbit itself, at the CPU's step times
+    from scipy.interpolate import CubicHermiteSpline
+    pos = CubicHermiteSpline(tg, og[:, :3], og[:, 3:])(tc)
+    assert np.abs(pos - oc[:, :3]).max() < 1e-4
+    # forwards, from the same point
+    tf, of, ef = B._GPUBackend().progenitor_orbit(og[0], host_gpu, 3.0, TIME_END, True, 10)
+    assert np.abs(of[-1, :3] - SAT_XV[:3]).max() < 1e-5 and len(ef) == len(eg)
+    # short steps near pericentre: the shortest interval is where r is small
+    r_mid = np.linalg.norm(CubicHermiteSpline(tg, og[:, :3], og[:, 3:])(
+        0.5 * (eg[1:] + eg[:-1])), axis=1)
+    assert r_mid[np.argmin(np.diff(eg))] < np.median(r_mid)
+
+
+def test_rnb_matches_cpu_statistically(host_cpu, host_gpu):
+    kw = dict(scaleradius=DWARF_SCALE, num_particles=3000, prog_pot_kind="Plummer", seed=5)
+    c = _rnb(host_cpu, **kw)
+    g = _rnb(host_gpu, **kw)
+    assert g["part_xv"].shape == c["part_xv"].shape == (3000, 13, 6)
+    assert np.all(np.isfinite(g["part_xv"])) and np.array_equal(g["times"], c["times"])
+    # the same particles at the start (sampled by Agama with the same seed)
+    assert np.abs(g["part_xv"][:, 0] - c["part_xv"][:, 0]).max() < 1e-3
+    assert _dx(g["prog_xv"], c["prog_xv"]).max() < 1e-2
+    # bound-mass history
+    fc, fg = c["bound_mass"] / DWARF_MASS, g["bound_mass"] / DWARF_MASS
+    assert fg[0] == 1.0 and np.all(np.diff(fg) < 0.02)
+    assert np.abs(fg - fc).max() < 0.06
+    assert 0.02 < fg[-1] < 0.5                      # stripped, not gone
+    # the debris: distances from the progenitor.  (Thresholds: a few times
+    # the scatter between seeds; the two backends update the satellite at
+    # different times, and converge on each other as step_size decreases.)
+    for k in (4, 8, 12):
+        rc, rg = _radii(c, k), _radii(g, k)
+        assert abs(np.percentile(rg, 90) / np.percentile(rc, 90) - 1) < 0.1, k
+        assert abs((rg < 2.0).mean() - (rc < 2.0).mean()) < 0.06, k
+
+
+@pytest.mark.parametrize("kind, extra", [("King", dict(W0=4)), ("Plummer_withRcut", {})])
+def test_rnb_other_profiles(host_cpu, host_gpu, kind, extra):
+    kw = dict(scaleradius=DWARF_SCALE, num_particles=1500, prog_pot_kind=kind, seed=2,
+              time_total=1.5, save_rate=5, **extra)
+    c = _rnb(host_cpu, **kw)
+    g = _rnb(host_gpu, **kw)
+    assert np.abs(g["bound_mass"] - c["bound_mass"]).max() / DWARF_MASS < 0.08
+
+
+def test_rnb_given_particles(host_cpu, host_gpu):
+    xv, m = _dwarf(2000)
+    kw = dict(xv_init=xv, time_total=2.0, save_rate=9)
+    c = _rnb(host_cpu, **kw)
+    g = _rnb(host_gpu, **kw)
+    assert np.array_equal(g["part_xv"][:, 0], xv)           # the first snapshot
+    assert np.abs(g["bound_mass"] - c["bound_mass"]).max() / DWARF_MASS < 0.06
+    # the input is not modified, and may live on the GPU
+    xv0 = xv.copy()
+    g2 = _rnb(host_gpu, xv_init=cp.asarray(xv), time_total=2.0, save_rate=9)
+    assert np.array_equal(xv, xv0) and np.array_equal(g2["part_xv"], g["part_xv"])
+
+
+def test_rnb_snapshots_do_not_change_the_run(host_gpu):
+    """Snapshots come from the dense output of the same steps: asking for
+    more of them leaves the others, and the bound mass, as they were."""
+    xv, _ = _dwarf(800)
+    a = _rnb(host_gpu, xv_init=xv, time_total=1.0, save_rate=5)
+    b = _rnb(host_gpu, xv_init=xv, time_total=1.0, save_rate=9)
+    assert np.allclose(b["times"][::2], a["times"], rtol=0, atol=1e-12)
+    assert np.abs(b["part_xv"][:, ::2] - a["part_xv"]).max() < 1e-9
+    assert np.allclose(b["bound_mass"][::2], a["bound_mass"], rtol=1e-12)
+    one = _rnb(host_gpu, xv_init=xv, time_total=1.0, save_rate=1)
+    assert one["part_xv"].shape == (800, 6) and np.ndim(one["bound_mass"]) == 0
+    assert np.abs(one["part_xv"] - a["part_xv"][:, -1]).max() < 1e-9
+    assert one["bound_mass"] == a["bound_mass"][-1]
+
+
+def test_rnb_species_on_the_gpu(host_gpu):
+    from nbody_streams import Species
+    xv, m = _dwarf(700)
+    kw = dict(time_total=1.0, save_rate=6)
+    alone = _rnb(host_gpu, None, xv_init=xv, masses=m, **kw)
+    # two species of one kind
+    two = _rnb(host_gpu, None, xv_init=xv, **kw, species=[
+        Species.dark(N=450, mass=m[0]), Species.star(N=250, mass=m[450:])])
+    assert np.array_equal(two["part_xv"], alone["part_xv"])
+    assert two["species"] == {"dark": (0, 450), "star": (450, 700)}
+    total = two["bound_mass_species"]["dark"] + two["bound_mass_species"]["star"]
+    assert np.allclose(total, two["bound_mass"], rtol=0.02)
+    # massless tracers on top of dark particles
+    both = _rnb(host_gpu, None, xv_init=np.vstack([xv, xv[:200]]), **kw, species=[
+        Species.dark(N=700, mass=m), Species.star(N=200, mass=0.0)])
+    assert np.array_equal(both["part_xv"][:700], alone["part_xv"])
+    assert np.array_equal(both["part_xv"][700:], alone["part_xv"][:200])
+    assert np.allclose(both["bound_mass"], alone["bound_mass"], rtol=1e-12)
+    assert np.all(both["bound_mass_species"]["star"] == 0.0)
+    fs = both["bound_fraction_species"]["star"]
+    assert fs[0] == 1.0 and np.all((fs >= 0) & (fs <= 1))
+
+
+def test_rnb_species_match_cpu(host_cpu, host_gpu):
+    """Dark matter with compact massless stars: per-species bound fractions."""
+    from nbody_streams import Species
+    xv, m = _dwarf(2500)
+    rng = np.random.default_rng(2)
+    stars = SAT_XV + rng.standard_normal((500, 6)) * np.array([0.08] * 3 + [3.0] * 3)
+    kw = dict(xv_init=np.vstack([xv, stars]), time_total=2.0, save_rate=9,
+              species=[Species.dark(N=2500, mass=m), Species.star(N=500, mass=0.0)])
+    c = _rnb(host_cpu, None, **kw)
+    g = _rnb(host_gpu, None, **kw)
+    for name in ("dark", "star"):
+        fc, fg = (r["bound_fraction_species"][name] for r in (c, g))
+        assert np.abs(fg - fc).max() < 0.08, name
+    assert g["bound_fraction_species"]["star"][-1] > g["bound_fraction_species"]["dark"][-1]
+
+
+def test_rnb_with_perturber_and_float32_host(host_gpu):
+    xv, _ = _dwarf(600)
+    kw = dict(xv_init=xv, time_total=1.5, save_rate=4)
+    plain = _rnb(host_gpu, **kw)
+    hit = _rnb(host_gpu, add_perturber=dict(PERTURBER, mass=5e9, scaleRadius=1.0), **kw)
+    assert np.all(np.isfinite(hit["part_xv"]))
+    assert np.median(_dx(hit["part_xv"][:, -1], plain["part_xv"][:, -1])) > 0.05
+    f32 = _rnb(PotentialGPU(file=str(MW_POT_FILE), precision="float32"), **kw)
+    assert np.abs(f32["bound_mass"] - plain["bound_mass"]).max() / DWARF_MASS < 0.08
+
+
+def test_rnb_dynamical_friction_orbit(host_cpu, host_gpu):
+    """The progenitor orbit with Chandrasekhar friction: the same equations
+    of motion, evaluated through PotentialGPU."""
+    sigma_pot = agama.Potential(type="NFW", mass=5.5427e11, scaleRadius=15.626)
+    args = (3e10, 1.0, TIME_END, sigma_pot)
+    tc, oc, _ = B._CPUBackend().progenitor_orbit(SAT_XV, host_cpu, 1.0, TIME_END, False, 10,
+                                                dyn_mass=3e10, pot_sigma=sigma_pot)
+    tg, og, _ = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 1.0, TIME_END, False, 10,
+                                                dyn_mass=3e10, pot_sigma=sigma_pot)
+    free = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 1.0, TIME_END, False, 10)[1]
+    from scipy.interpolate import CubicHermiteSpline
+    pos = CubicHermiteSpline(tg, og[:, :3], og[:, 3:])(tc)
+    assert np.abs(pos - oc[:, :3]).max() < 1e-3
+    assert np.linalg.norm(og[0, :3] - free[0, :3]) > 0.1        # friction acted
+    xv, _ = _dwarf(300)
+    out = fast_sims.run_restricted_nbody(
+        host_gpu, 3e10, SAT_XV, scaleradius=2.0, num_particles=300, prog_pot_kind="Plummer",
+        dynFric=True, pot_for_dynFric_sigma=sigma_pot, time_total=1.0, time_end=TIME_END,
+        save_rate=3, seed=1)
+    assert np.all(np.isfinite(out["part_xv"]))
