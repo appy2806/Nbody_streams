@@ -1426,6 +1426,14 @@ time-dependent mass and radius, and a moving Plummer progenitor:
 | `orbit`, float32 expansions, `'dprkn8'` | 0.97 s | 1648 | 6.7e-5 kpc |
 | `orbit`, float64, `'dop853'`, steps allowed across snapshot times | 8.12 s | 8660 | 9.2e-5 kpc |
 
+The script behind this table was not kept, and the absolute times depend on
+the progenitor orbit. Whole streams timed through
+`create_particle_spray_stream` and `run_restricted_nbody` on both backends,
+on another orbit in the same host (without the subhalos; about twice the
+force evaluations per particle), are in
+[fast_sims.md](fast_sims.md#timing): 115 s in Agama against 10.2 s
+(float64) and 2.6 s (float32 expansions) for 10 000 particles.
+
 What sets the time:
 
 - **Few orbits.** One GPU thread is far slower than one CPU core, and a call

@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`nbs.orbit` (`agama_helper.orbit`): orbit integration on the GPU** in any
+  `PotentialGPU`, the counterpart of `agama.orbit`. One GPU thread per orbit,
+  each with its own start time, duration and adaptive steps; ports of Agama's
+  `'dprkn8'` (default) and `'dop853'` steppers; steps end on the snapshot
+  times of `Evolving` potentials. A call lasts as long as its slowest orbit
+  on one GPU thread, so it pays off from about 1e4 orbits per call. See
+  "Orbit integration" in `docs/agama_helper.md`.
+- **`agama_helper.fit_multipole_gpu`**: Agama's Multipole fit from particles
+  with the particle sums on the GPU; same parameters and defaults, returns
+  `MultipoleCoefs`, agrees with Agama to ~2e-9 of the l = 0 term; 4e6
+  particles at lmax = 8 in 75 ms (Agama: 2.4 s).
+- **`agama_helper.fit_cylspline_gpu`**: Agama's CylSpline fit from particles
+  on the GPU (a direct sum of ring potentials over particles at every grid
+  node); same parameters and defaults, `mmax <= 12`, returns
+  `CylSplineCoefs`. Node values agree with Agama's to 5e-14 of the m = 0 term
+  and forces to 2e-11 (1e5 particles). 4 to 14 times faster than Agama on 16
+  CPU threads in float64 and 11 to 50 times with `precision='float32'`, from
+  1e4 to 4e6 particles (RTX 3080 Laptop). `fit_potential(..., gpu=True)` now
+  fits both expansions on the GPU and does not need Agama.
 - **Particle spray and restricted N-body on the GPU.**
   `create_particle_spray_stream` and `run_restricted_nbody` take the host as
   an `agama.Potential` (CPU, as before) or as a `PotentialGPU`, and run where
@@ -45,8 +64,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at `time_end` (one value). It used to be a ragged `(times, bound_mass)`
   tuple of the internal update history. All other outputs of the CPU path are
   bit-identical to before.
+- **`load_agama_evolving_potential(..., gpu=True)` is 2-7x faster**: 12.3 s
+  to 1.7 s for 301 CylSpline snapshots and 1.2 s to 0.66 s for 301 Multipole
+  snapshots (Agama on the CPU: 2.0 s and 1.0 s). The thread pool over
+  snapshots was slower than a serial loop; the CylSpline build repeated
+  grid-only work for each snapshot. Results are bit-identical.
 
 ### Fixed
+
+- **`MultipolePotentialGPU` beyond the radial grid, and near its ends.**
+  Every harmonic now continues as a power law inside the first and beyond the
+  last radial node (before, only l = 0 did: order-unity force errors inside
+  r_min of a cusp, a 6 % step at r_max), and the inner l = 0 extrapolation is
+  Agama's current one. Results change near and outside the grid ends.
 
 - **`create_particle_spray_stream`: azimuthal unit vector on a purely radial
   orbit.** Where the angular momentum of the progenitor vanishes the vector
@@ -82,14 +112,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Spherical `Dehnen` with gamma > 1 returned a NaN force at r = 0**; it
   returns zero there, as Agama and the other models do.
-
-### Changed
-
-- **`load_agama_evolving_potential(..., gpu=True)` is 2-7x faster**: 12.3 s
-  to 1.7 s for 301 CylSpline snapshots and 1.2 s to 0.66 s for 301 Multipole
-  snapshots (Agama on the CPU: 2.0 s and 1.0 s). The thread pool over
-  snapshots was slower than a serial loop; the CylSpline build repeated
-  grid-only work for each snapshot. Results are bit-identical.
 
 ## [2.4.0] - 2026-11-21
 

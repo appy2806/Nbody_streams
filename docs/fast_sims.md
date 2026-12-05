@@ -492,8 +492,8 @@ How to read these numbers:
   every m12i spray above, and 2 to 6 s of every m12i restricted N-body run.
   The particles cost little on top of that until the GPU is full.
 - In a cheap analytic host the CPU wins below about 1e4 particles.
-- Loading the potential is not included: for the m12i series about 15 s on
-  the GPU and 3 s in Agama.
+- Loading the potential is not included: for the m12i series 2.4 s on the
+  GPU and 3 s in Agama.
 - This card runs float64 at 1/64 of its float32 rate.  GPUs with full-rate
   float64 have not been measured.
 

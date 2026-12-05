@@ -186,7 +186,14 @@ spray["part_xv"]           # (10000, 6) stream at time_end
 The restricted N-body method (`run_restricted_nbody`) sits in between: it
 also uses test particles, but refits the cluster's potential from the
 particles that are still bound as it goes, so it tracks the cluster's mass
-loss.
+loss. Its satellite may hold several species (`species=`), for example dark
+matter with stars as massless tracers.
+
+Both methods run on the CPU with Agama when the host is an
+`agama.Potential`, and on the GPU when it is a `PotentialGPU` (same
+arguments, same output). The GPU pays off from about 10^4 particles, and at
+any size in hosts built from Multipole / CylSpline expansions; see
+[fast_sims.md](docs/fast_sims.md#cpu-and-gpu-backends).
 
 ### Example notebooks
 
