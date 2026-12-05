@@ -501,10 +501,15 @@ def _create_perturber_potential(
         # transition is dropped and the mass stays on/off through that boundary.
         t_on  = time_impact - t_window / 2.0
         t_off = time_impact + t_window / 2.0
+        # An edge within 2*eps of a boundary is treated as on it: the
+        # transition knots would otherwise fall outside [t_start, time_end]
+        # and Agama rejects a non-monotonic scale table.
+        on_at_start = t_on - 2 * eps <= t_start
+        on_at_end   = t_off + 2 * eps >= time_end
 
         rows = []
-        if t_on <= t_start:
-            # Turn-on is before (or at) sim start — mass on from the beginning
+        if on_at_start:
+            # Turn-on is at or before sim start — mass on from the beginning
             rows.append([t_start, 1.0, 1.0])
         else:
             rows += [
@@ -515,7 +520,7 @@ def _create_perturber_potential(
                 [t_on + eps,   1.0, 1.0],
             ]
 
-        if t_off + 2 * eps >= time_end:
+        if on_at_end:
             # Turn-off is at or beyond sim end — mass stays on until the end
             rows.append([time_end, 1.0, 1.0])
         else:
@@ -530,8 +535,8 @@ def _create_perturber_potential(
         scale_table = np.array(rows)
 
         if verbose:
-            on_str  = f"t_start ({t_start:.3f})" if t_on  <= t_start  else f"{t_on:.3f}"
-            off_str = f"t_end ({time_end:.3f})"  if t_off >= time_end else f"{t_off:.3f}"
+            on_str  = f"t_start ({t_start:.3f})" if on_at_start else f"{t_on:.3f}"
+            off_str = f"t_end ({time_end:.3f})"  if on_at_end   else f"{t_off:.3f}"
             print(
                 f"Perturber mass={add_perturber['mass']:.2e} M_sun "
                 f"ON in window [{on_str}, {off_str}] "
