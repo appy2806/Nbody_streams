@@ -1104,10 +1104,64 @@ def _determine_asympt_cylspline(
     """
     from scipy.linalg import lstsq as _lstsq
 
+    mmax_fit = min(lmax_fit, mmax)
+    iRp, izp, rp, r0, design = _asympt_geometry(R_grid, z_grid, lmax_fit)
+    ncoefs = (lmax_fit + 1) ** 2
+    W = np.zeros(ncoefs)
+
+    for m in range(-mmax_fit, mmax_fit + 1):
+        if m not in phi_dict:
+            continue
+        absm  = abs(m)
+        ncols = lmax_fit - absm + 1
+        rhs = phi_dict[m][iRp, izp]                               # (npoints,)
+        sol, _, _, _ = _lstsq(design[absm], rhs)
+        for l_idx in range(ncols):
+            W[(absm + l_idx) * (absm + l_idx + 1) + m] = float(sol[l_idx])
+
+    # All fitted (l, m) terms are kept.  Agama fits the same terms but then
+    # evaluates only the m = 0, even-l ones: PowerLawMultipole takes its (l, m)
+    # set from the U array, which CylSpline's determineAsympt passes as zeros,
+    # so the asymptote gets full symmetry (agama 1.0.160).  That drops the
+    # non-axisymmetric and z-asymmetric part of the potential off the grid;
+    # here it is kept, so the potential is continuous across the grid edge.
+    # Only Rscale is computed from Agama's terms (see _build_cylspline_data).
+
+    # Safeguard: if W[0] is not finite, fall back to average monopole amplitude
+    if not np.isfinite(W[0]):
+        phi0 = phi_dict.get(0)
+        W[:] = 0.0
+        if phi0 is not None:
+            W[0] = float(np.mean(phi0[iRp, izp] * rp / r0))
+
+    return W, float(r0)
+
+
+_ASYMPT_GEOMETRY: dict = {}
+
+
+def _asympt_geometry(R_grid: np.ndarray, z_grid: np.ndarray, lmax_fit: int):
+    """
+    The part of the outer-asymptote fit that depends on the grid alone: the
+    boundary points and, for every |m|, the design matrix of the least-squares
+    fit.  The last few grids are remembered, so the snapshots of an evolving
+    potential (one grid, hundreds of coefficient sets) set it up once.
+
+    Returns
+    -------
+    iRp, izp : (npoints,) grid indices of the boundary points
+    rp       : (npoints,) their spherical radii
+    r0       : reference radius = min(R_grid[-1], max(|z_grid|))
+    design   : list over |m| = 0..lmax_fit of (npoints, lmax_fit - |m| + 1) arrays
+    """
+    key = (R_grid.tobytes(), z_grid.tobytes(), int(lmax_fit))
+    hit = _ASYMPT_GEOMETRY.get(key)
+    if hit is not None:
+        return hit
+
     nR   = len(R_grid)
     nz   = len(z_grid)
     zsym = (z_grid[0] == 0)
-    mmax_fit = min(lmax_fit, mmax)
 
     # --- boundary points (vectorised) ----------------------------------------
     # Top/bottom z-edge (all iR < nR-1)
@@ -1149,51 +1203,28 @@ def _determine_asympt_cylspline(
     rp   = np.hypot(Rp, zp)
     ct_p = zp / rp
     st_p = Rp / rp
-    npoints = len(Rp)
 
     r0 = min(float(R_grid[-1]), float(np.max(np.abs(z_grid))))
-    ncoefs = (lmax_fit + 1) ** 2
-    W = np.zeros(ncoefs)
 
     # Precompute (rp/r0)^{-(l+1)} for all l at once: shape (npoints, lmax_fit+1)
     log_rp_r0 = np.log(rp / r0)                                  # (npoints,)
     l_arr      = np.arange(lmax_fit + 1, dtype=np.float64)
     pow_table  = np.exp(-np.outer(log_rp_r0, l_arr + 1))         # (npoints, lmax+1)
 
-    for m in range(-mmax_fit, mmax_fit + 1):
-        if m not in phi_dict:
-            continue
-        phi_m = phi_dict[m]
-        absm  = abs(m)
+    # Design matrix of every |m|: fully vectorised over all boundary points
+    design = []
+    for absm in range(lmax_fit + 1):
         ncols = lmax_fit - absm + 1
-        MUL   = _CS_MUL0 if m == 0 else _CS_MUL1
-
-        # Build design matrix: fully vectorised over all boundary points
+        MUL   = _CS_MUL0 if absm == 0 else _CS_MUL1
         Plm_all = _sph_harm_agama_vect(lmax_fit, absm, ct_p, st_p)  # (npoints, ncols)
         M = Plm_all * pow_table[:, absm:absm + ncols] * MUL          # (npoints, ncols)
+        M.setflags(write=False)
+        design.append(M)
 
-        rhs = phi_m[iRp, izp]                                     # (npoints,) vectorised
-
-        sol, _, _, _ = _lstsq(M, rhs)
-        for l_idx in range(ncols):
-            W[(absm + l_idx) * (absm + l_idx + 1) + m] = float(sol[l_idx])
-
-    # All fitted (l, m) terms are kept.  Agama fits the same terms but then
-    # evaluates only the m = 0, even-l ones: PowerLawMultipole takes its (l, m)
-    # set from the U array, which CylSpline's determineAsympt passes as zeros,
-    # so the asymptote gets full symmetry (agama 1.0.160).  That drops the
-    # non-axisymmetric and z-asymmetric part of the potential off the grid;
-    # here it is kept, so the potential is continuous across the grid edge.
-    # Only Rscale is computed from Agama's terms (see _build_cylspline_data).
-
-    # Safeguard: if W[0] is not finite, fall back to average monopole amplitude
-    if not np.isfinite(W[0]):
-        phi0 = phi_dict.get(0)
-        W[:] = 0.0
-        if phi0 is not None:
-            W[0] = float(np.mean(phi0[iRp, izp] * rp / r0))
-
-    return W, float(r0)
+    if len(_ASYMPT_GEOMETRY) >= 8:
+        _ASYMPT_GEOMETRY.pop(next(iter(_ASYMPT_GEOMETRY)))
+    hit = _ASYMPT_GEOMETRY[key] = (iRp, izp, rp, r0, design)
+    return hit
 
 
 def _natural_cubic_deriv_batch(t: np.ndarray, Y: np.ndarray) -> np.ndarray:
@@ -1446,6 +1477,42 @@ def _setup_cubic2d_nodes(lR: np.ndarray, lz: np.ndarray, fval: np.ndarray) -> np
     return np.stack([fval, fx, fy, fxy], axis=-1).astype(np.float64)
 
 
+def _setup_cubic2d_nodes_batch(lR: np.ndarray, lz: np.ndarray, fval: np.ndarray) -> np.ndarray:
+    """
+    :func:`_setup_cubic2d_nodes` for a stack of harmonics on one grid.
+
+    The splines of all harmonics are columns of the right-hand side of the
+    same three tridiagonal systems, so three solves serve the whole stack
+    (a CylSpline with mmax = 8 has 17 harmonics: 3 solves instead of 51).
+    Every column is eliminated with the same arithmetic as when it is solved
+    alone, so the result is bit-identical to the per-harmonic function.
+
+    Parameters
+    ----------
+    lR   : (nR,) asinh-scaled R grid
+    lz   : (nz,) asinh-scaled z grid
+    fval : (n_harm, nR, nz) values on the grid (possibly log-scaled)
+
+    Returns
+    -------
+    nodes : (n_harm, nR, nz, 4) float64 : [fval, fx, fy, fxy] per node
+    """
+    n_harm, nR, nz = fval.shape
+
+    def along_z(f):          # natural in lz, one column per (harmonic, R)
+        cols = f.reshape(n_harm * nR, nz).T                      # (nz, n_harm*nR)
+        return _natural_cubic_deriv_batch(lz, cols).T.reshape(n_harm, nR, nz)
+
+    def along_R(f):          # f' = 0 at R = 0, natural at R_max; one column per (harmonic, z)
+        cols = f.transpose(1, 0, 2).reshape(nR, n_harm * nz)     # (nR, n_harm*nz)
+        return _clamped_left_cubic_deriv_batch(lR, cols).reshape(nR, n_harm, nz).transpose(1, 0, 2)
+
+    fy  = along_z(fval)
+    fx  = along_R(fval)
+    fxy = along_R(fy)
+    return np.stack([fval, fx, fy, fxy], axis=-1).astype(np.float64)
+
+
 def _build_cylspline_data(coefs) -> dict:
     """
     Preprocess a CylSplineCoefs object into GPU-ready arrays.
@@ -1535,22 +1602,21 @@ def _build_cylspline_data(coefs) -> dict:
 
     phi0_tab = phi_dict[0]   # (nR, nz) m=0 amplitudes : needed for normalisation
 
-    all_nodes = []
-    for m in m_values:
+    fval_sc = np.empty((n_harm, nR, nz))
+    for k, m in enumerate(m_values):
         fval = phi_dict[m]   # (nR, nz)
 
         if log_scaling:
             if m == 0:
-                fval_sc = np.log(-fval)                # log(-Phi_0)
+                fval_sc[k] = np.log(-fval)             # log(-Phi_0)
             else:
-                fval_sc = fval / phi0_tab              # Phi_m / Phi_0
+                fval_sc[k] = fval / phi0_tab           # Phi_m / Phi_0
         else:
-            fval_sc = fval
+            fval_sc[k] = fval
 
-        nodes = _setup_cubic2d_nodes(lR_grid, lz_grid, fval_sc)   # (nR, nz, 4)
-        all_nodes.append(nodes)
-
-    node_arr = np.stack(all_nodes, axis=0)   # (n_harm, nR, nz, 4)
+    # All harmonics share the grid, so their splines are the right-hand sides
+    # of the same three tridiagonal systems: solve them together.
+    node_arr = _setup_cubic2d_nodes_batch(lR_grid, lz_grid, fval_sc)   # (n_harm, nR, nz, 4)
 
     return dict(
         Rscale      = float(Rscale),

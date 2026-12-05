@@ -140,6 +140,8 @@ def _split_cylspl_sections(lines: list[str]) -> dict[str, tuple[int, int]]:
     """
     marks: list[tuple[str, int]] = []
     for i, line in enumerate(lines):
+        if "#" not in line:             # data rows: skip without copying them
+            continue
         key = _CYLSPL_SECTIONS.get(line.strip().lower())
         if key is not None:
             marks.append((key, i))
@@ -156,11 +158,37 @@ def _split_cylspl_sections(lines: list[str]) -> dict[str, tuple[int, int]]:
 
 def _detect_expansion_type(coef_string: str) -> str:
     """Return 'Multipole' or 'CylSpline' from a coef string header, or '' if unknown."""
-    for line in coef_string.splitlines()[:15]:
+    # Only the first 15 lines matter: split a leading piece rather than the
+    # whole text (hundreds of kB for a CylSpline), unless it holds fewer lines.
+    head = coef_string[:8192]
+    lines = head.splitlines()
+    if len(lines) <= 15 and len(head) < len(coef_string):
+        lines = coef_string.splitlines()
+    for line in lines[:15]:
         s = line.strip()
         if s.startswith("type=") or s.startswith("type ="):
             return s.split("=", 1)[1].strip()
     return ""
+
+
+def _rows_to_array(tokens: list[list[str]]) -> np.ndarray | None:
+    """
+    Rows of number tokens as a 2-D float array, converted in one call.
+
+    Returns ``None`` when the rows are empty, differ in length or hold a token
+    that is not a number: the caller then converts token by token, which
+    raises the error (or builds the ragged result) it always did.
+    """
+    if not tokens or not tokens[0]:
+        return None
+    width = len(tokens[0])
+    for row in tokens:
+        if len(row) != width:
+            return None
+    try:
+        return np.array(tokens, dtype=np.float64)
+    except (ValueError, TypeError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1734,6 +1762,8 @@ def _read_mult_snapshot(
     phi_header_idx: int | None = None
     dphi_header_idx: int | None = None
     for i, line in enumerate(lines):
+        if "#" not in line:             # data rows
+            continue
         s = line.strip()
         if phi_header_idx is None and (s.startswith("#Phi") or s.startswith("#rho")):
             phi_header_idx = i
@@ -1753,9 +1783,13 @@ def _read_mult_snapshot(
             l_part, m_part = tok.split(",")
             lm_labels.append((int(l_part.split("=")[1]), int(m_part.split("=")[1])))
         data_start = header_idx + 2
+        tokens = [line.strip().split("\t")
+                  for line in lines[data_start: data_start + gridSizeR]]
+        table = _rows_to_array(tokens)
+        if table is not None and table.shape[1] > 1:
+            return table[:, 0].copy(), lm_labels, table[:, 1:].copy()
         R_list, phi_list = [], []
-        for line in lines[data_start: data_start + gridSizeR]:
-            vals = line.strip().split("\t")
+        for vals in tokens:
             R_list.append(float(vals[0]))
             phi_list.append([float(v) for v in vals[1:]])
         return np.array(R_list), lm_labels, np.array(phi_list)
@@ -1850,9 +1884,16 @@ def _read_cylspl_snapshot(
         R_vals: np.ndarray | None = None
         for m in ordered_m:
             start = m_start[m]
+            tokens = [row_line.split()
+                      for row_line in lines[start + 2: start + 2 + gridSizeR]]
+            table = _rows_to_array(tokens)
+            if table is not None and table.shape[1] > 1:
+                tables[m] = table[:, 1: 1 + gridSizez].copy()
+                if R_vals is None:
+                    R_vals = table[:, 0].copy()
+                continue
             rows, R_list = [], []
-            for row_line in lines[start + 2: start + 2 + gridSizeR]:
-                vals = row_line.strip().split()
+            for vals in tokens:
                 R_list.append(float(vals[0]))
                 rows.append([float(v) for v in vals[1: 1 + gridSizez]])
             tables[m] = np.array(rows)

@@ -500,19 +500,15 @@ def load_agama_evolving_potential(
     # ------------------------------------------------------------------
     # GPU path: build EvolvingPotentialGPU from per-snapshot GPU pots
     #
-    # Performance notes vs Agama CPU:
-    #   - Per snapshot, _build_multipole_data / _build_cylspline_data run
-    #     NumPy/SciPy quintic spline construction (band-solve per (l,m) pair).
-    #     Agama does the equivalent in C++, which is ~100x faster per snapshot.
-    #   - We avoid the temp-file round-trip (the coef string is already in RAM)
-    #     and use a ThreadPoolExecutor to parallelise the CPU-side spline work
-    #     across snapshots.  NumPy/SciPy release the GIL, so threads achieve
-    #     genuine parallelism.  GPU uploads stay on the main thread to avoid
-    #     CUDA context complications.
+    # Per snapshot the coefficient text is parsed (read_coefs) and the spline
+    # tables are built on the CPU (_build_multipole_data /
+    # _build_cylspline_data); the coefficient string is already in RAM, so
+    # there is no temp-file round trip.  The snapshots are processed one after
+    # another on purpose: the work is many small NumPy/SciPy calls that hold
+    # the GIL, and a thread pool over snapshots made it 2-4x slower (301
+    # CylSpline snapshots: 3.0 s in a loop, 12 s on 4-16 threads).
     # ------------------------------------------------------------------
     if gpu:
-        import os as _os
-        from concurrent.futures import ThreadPoolExecutor
         from ._potential import (
             EvolvingPotentialGPU, ShiftedPotentialGPU,
             MultipolePotentialGPU, CylSplinePotentialGPU,
@@ -550,17 +546,10 @@ def load_agama_evolving_potential(
                 all_cs.append(cs)
             work = all_cs
 
-        def _cpu_build(item):
-            return _cpu_build_obj(item if not isinstance(item, str) else _rc(item))
-
-        # Parallel CPU spline construction across snapshots.
-        n_workers = min(len(work), _os.cpu_count() or 4)
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            built = list(pool.map(_cpu_build, work))
-
-        # GPU upload — sequential in main thread (safe, no context issues).
+        # CPU spline construction, then the upload, one snapshot at a time.
         gpu_pots: list = []
-        for kind, data in built:
+        for item in work:
+            kind, data = _cpu_build_obj(item if not isinstance(item, str) else _rc(item))
             if kind == 'mul':
                 gpu_pots.append(MultipolePotentialGPU._from_data(data, precision))
             else:
