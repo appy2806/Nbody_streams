@@ -420,6 +420,20 @@ def test_forces_match_agama(name):
     assert e_f.max() < FORCE and e_p.max() < FORCE
     assert e_fc.max() < FORCE and e_pc.max() < 1e-10
 
+    # beyond the grid the potential is the asymptote that the consumer of the
+    # coefficients derives from the outermost node values: Agama derives the
+    # same one from this fit as from its own.  (CylSplinePotentialGPU is not
+    # compared there: it keeps the non-axisymmetric terms of the asymptote,
+    # which Agama drops; see _determine_asympt_cylspline.)
+    R = rng.uniform(1.05, 4.0, 500) * c.R_grid[-1]
+    z = rng.uniform(-4.0, 4.0, 500) * np.abs(c.z_grid).max()
+    phi = rng.uniform(0, 2 * np.pi, 500)
+    out = np.column_stack([R * np.cos(phi), R * np.sin(phi), z])
+    f_ref = pot.force(out)
+    e_out = np.linalg.norm(cpu.force(out) - f_ref, axis=1) / np.linalg.norm(f_ref, axis=1)
+    _report(name + " beyond the grid", F_agama=e_out.max())
+    assert e_out.max() < 1e-10
+
 
 def test_default_parameters_are_agamas():
     """mmax = 6, a 25 x 25 grid chosen from the particles."""
