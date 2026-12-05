@@ -7,7 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Particle spray and restricted N-body on the GPU.**
+  `create_particle_spray_stream` and `run_restricted_nbody` take the host as
+  an `agama.Potential` (CPU, as before) or as a `PotentialGPU`, and run where
+  the host lives; `backend='auto' | 'cpu' | 'gpu'` states the intent and
+  raises a `TypeError` on a mismatch. On the GPU the progenitor, the perturber
+  and all particles are integrated by `nbs.orbit`, the tidal tensor is a
+  4th-order finite difference of the force, and restricted N-body keeps the
+  particles on the device (refit by `fit_multipole_gpu(lmax=0)`). Arguments,
+  defaults and outputs are unchanged. Spray particles agree with the CPU path
+  to 3e-5 kpc (median) in an analytic host; restricted N-body agrees
+  statistically. On an RTX 3080 Laptop against 16 CPU threads, 1e5 spray
+  particles take 0.65 s against 4.2 s in an NFW + Miyamoto-Nagai host, and
+  1e4 particles take 10 s (2.6 s with float32 expansions) against 115 s in a
+  301-snapshot Multipole + CylSpline host. Below about 1e4 particles in an
+  analytic host the CPU is faster. See `docs/fast_sims.md`.
+- **Several species in `run_restricted_nbody`.** `masses=` (one per particle)
+  or `species=` (a list of `Species`, as for `run_simulation`) describe the
+  rows of `xv_init`: the satellite potential is refitted from every particle
+  that has mass, zero-mass particles are tracers, and the bound mass and
+  bound fraction are also returned per species (`'species'`,
+  `'bound_mass_species'`, `'bound_fraction_species'`). `initmass` may be
+  `None` then. Both backends.
+- **`orbit(..., output_times=t)`**: every orbit sampled at the same absolute
+  times from the integrator's dense output, NaN outside each orbit's own
+  span; returns `times` of shape `(S,)` and trajectories `(N, S, 6)`. The
+  counterpart of Agama's `dtype=object` interpolators for orbits that start at
+  different times.
+- **`run_restricted_nbody(..., seed=)`** seeds Agama's random-number
+  generator before the satellite is sampled, for a reproducible run.
+
+### Changed
+
+- **`run_restricted_nbody(save_rate=1)['bound_mass']`** is now the bound mass
+  at `time_end` (one value). It used to be a ragged `(times, bound_mass)`
+  tuple of the internal update history. All other outputs of the CPU path are
+  bit-identical to before.
+
 ### Fixed
+
+- **`create_particle_spray_stream`: azimuthal unit vector on a purely radial
+  orbit.** Where the angular momentum of the progenitor vanishes the vector
+  was left uninitialised (`np.divide(..., where=...)` without `out=`); it is
+  now zero there.
 
 - **`fast_sims` works with Agama builds that predate `separateTime`.**
   2.4.0 passed `separateTime=True` to every `agama.orbit` call, which Agama

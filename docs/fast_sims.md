@@ -1,12 +1,17 @@
 # `nbody_streams.fast_sims` — Fast Stream Generation
 
 Lightweight alternatives to full N-body integration for generating stellar
-streams: particle spray and restricted N-body.  Both methods use
-[Agama](https://github.com/GalacticDynamics-Oxford/Agama) for the host
-potential and orbit integration.
+streams: particle spray and restricted N-body.  Both methods run either on
+the CPU, with [Agama](https://github.com/GalacticDynamics-Oxford/Agama) for
+the host potential and orbit integration, or on the GPU, with a
+[`PotentialGPU`](agama_helper.md) host and
+[`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit).  The host
+potential you pass selects which (see
+[CPU and GPU backends](#cpu-and-gpu-backends)).
 
 Required dependency: **agama**.  Both functions raise `ImportError` with
-install instructions if Agama is not available.
+install instructions if Agama is not available.  The GPU backend also needs
+CuPy.
 
 ```python
 from nbody_streams import fast_sims
@@ -37,6 +42,7 @@ create_particle_spray_stream(
     verbose=False,
     accuracy_integ=1e-7,
     eigenvalue_method=True,
+    backend="auto",
     **kwargs,   # e.g. seed=..., W0=..., trunc=...
 )
 ```
@@ -51,7 +57,7 @@ released at the tidal radius as the satellite evolves forward to `time_end`.
 
 | Name | Type | Description |
 |------|------|-------------|
-| `pot_host` | `agama.Potential` | Host gravitational potential. |
+| `pot_host` | `agama.Potential` or `PotentialGPU` | Host gravitational potential. Its kind selects the backend. |
 | `initmass` | float | Initial satellite mass (M_sun, must be > 0). |
 | `sat_cen_present` | array_like, shape `(6,)` | Present-day satellite `[x, y, z, vx, vy, vz]` (kpc, km/s). |
 | `scaleradius` | float | Satellite scale radius (kpc, must be > 0). |
@@ -68,6 +74,7 @@ released at the tidal radius as the satellite evolves forward to `time_end`.
 | `verbose` | bool | Print progress messages. Default False. |
 | `accuracy_integ` | float | Orbit integrator accuracy. Default 1e-7. |
 | `eigenvalue_method` | bool | Use tidal-tensor eigenvalues for Jacobi radius (more accurate). Default True. |
+| `backend` | str | `'auto'` (default) follows `pot_host`; `'cpu'` or `'gpu'` insist on one and raise `TypeError` for a host of the other kind. See [CPU and GPU backends](#cpu-and-gpu-backends). |
 | `**kwargs` | | `seed` (see below), plus extra arguments for the progenitor potential (e.g. `W0`, `trunc` for King profiles). |
 
 **Reproducibility (`seed`)**
@@ -217,16 +224,25 @@ run_restricted_nbody(
     add_perturber=None,
     verbose=False,
     accuracy_integ=1e-7,
+    masses=None,
+    species=None,
+    backend="auto",
     **kwargs,
 )
 ```
 
 Run a restricted (collisionless) N-body simulation.
 
-Test particles representing the satellite's stars move in the combined
-potential of the host galaxy and the evolving satellite.  The satellite
-potential is rebuilt from bound particles at every `step_size` integration
-steps using a monopole expansion.
+Test particles representing the satellite move in the combined potential of
+the host galaxy and the evolving satellite.  The satellite potential is
+rebuilt from the particles (a spherical, l = 0 Multipole around the
+progenitor centre) every `step_size` integration steps of the progenitor
+orbit.
+
+The satellite may consist of several species, for example dark matter and
+stars (see [Several species](#several-species)): the potential is rebuilt
+from all particles that have mass, and particles of zero mass are tracers
+that only follow it.
 
 By default the progenitor orbit is **rewound** from `sat_cen_present` by
 `time_total`; particles are sampled from the chosen profile and integrated
@@ -237,24 +253,27 @@ forward directly (no rewinding or sampling).
 
 | Name | Type | Description |
 |------|------|-------------|
-| `pot_host` | `agama.Potential` | Host gravitational potential. |
-| `initmass` | float | Initial satellite mass (M_sun, must be > 0). |
+| `pot_host` | `agama.Potential` or `PotentialGPU` | Host gravitational potential. Its kind selects the backend. |
+| `initmass` | float or None | Initial satellite mass (M_sun, must be > 0). May be None when `masses` or `species` is given (their total is used); if given as well it must agree with that total to 0.1%. |
 | `sat_cen_present` | array_like, shape `(6,)` | Present-day satellite `[x, y, z, vx, vy, vz]` (kpc, km/s). When `xv_init` is provided this is taken as the progenitor COM. |
 | `scaleradius` | float or None | Satellite scale radius (kpc). Ignored when `xv_init` is given. |
 | `num_particles` | int | Number of test particles. Default 10000. |
 | `prog_pot_kind` | str | Progenitor potential profile: `'King'`, `'Plummer'`, or `'Plummer_withRcut'`. |
-| `xv_init` | ndarray `(N, 6)` or None | Pre-existing particle phase-space. When provided, integrates forward directly without rewinding or sampling. |
+| `xv_init` | ndarray `(N, 6)` or None | Pre-existing particle phase-space (NumPy or CuPy). When provided, integrates forward directly without rewinding or sampling. The particles have equal masses `initmass / N` unless `masses` or `species` says otherwise. |
 | `dynFric` | bool | Enable dynamical friction on the progenitor orbit. Default False. |
 | `pot_for_dynFric_sigma` | `agama.Potential` or None | Potential for velocity-dispersion computation (DF friction). |
 | `time_total` | float | Look-back time / integration duration (Gyr, >= 0). Default 3.0. |
 | `time_end` | float | Present-day epoch (Gyr). Default 0.0. |
-| `step_size` | int | Number of ODE steps grouped per potential-update iteration. Default 10. |
-| `save_rate` | int | Number of interpolated output snapshots (1 = final only). Default 300. |
-| `trajsize_each_step` | int | Trajectory points saved per integration step. Default 10. |
+| `step_size` | int | Number of ODE steps of the progenitor orbit grouped per potential-update iteration. Default 10. On the GPU the same number of updates is spread evenly over the progenitor's orbital phase. See [Convergence in `step_size`](#convergence-in-step_size). |
+| `save_rate` | int | Number of output snapshots (1 = final only). Default 300. |
+| `trajsize_each_step` | int | Trajectory points saved per potential-update iteration, from which the snapshots are interpolated (CPU). Default 10. Not used on the GPU, where the snapshots come from the integrator's own dense output. |
 | `add_perturber` | dict or None | Perturber properties (same format as `create_particle_spray_stream`). |
 | `verbose` | bool | Print progress messages. Default False. |
 | `accuracy_integ` | float | Orbit integrator accuracy. Default 1e-7. |
-| `**kwargs` | | Extra arguments for the progenitor potential (e.g. `W0`, `trunc` for King). |
+| `masses` | ndarray `(N,)` or None | Mass of each particle of `xv_init` (M_sun, >= 0). Zero-mass particles are tracers. |
+| `species` | list of `Species` or None | The species the rows of `xv_init` belong to, in order. Give `masses` or `species`, not both. |
+| `backend` | str | `'auto'` (default) follows `pot_host`; `'cpu'` or `'gpu'` insist on one and raise `TypeError` for a host of the other kind. See [CPU and GPU backends](#cpu-and-gpu-backends). |
+| `**kwargs` | | Extra arguments for the progenitor potential (e.g. `W0`, `trunc` for King). `seed` (int) is consumed here: it seeds Agama's random-number generator before the particles are sampled, for a reproducible run. |
 
 **Returns**
 
@@ -266,6 +285,19 @@ forward directly (no rewinding or sampling).
 | `'prog_xv'` | `(Nsaves, 6)` | Progenitor phase-space at saved times. |
 | `'part_xv'` | `(N, Nsaves, 6)` | Particle phase-space at saved times. |
 | `'bound_mass'` | `(Nsaves,)` | Bound mass at each saved time (M_sun). |
+
+With `species`, in addition:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `'species'` | `{name: (start, stop)}` | Rows of `'part_xv'` that belong to each species. |
+| `'bound_mass_species'` | `{name: (Nsaves,)}` | Bound mass of each species at saved times (M_sun; zero for tracers). |
+| `'bound_fraction_species'` | `{name: (Nsaves,)}` | Fraction of the particles of each species that are bound, at saved times. |
+
+All arrays are NumPy arrays on both backends.  A particle is bound when its
+energy in the frame of the progenitor, `Phi_sat(x) + v^2 / 2`, is negative;
+the bound mass at the start is taken to be the whole satellite.  With
+`save_rate=1`, `'bound_mass'` is the bound mass at `time_end` (one value).
 
 **Example**
 
@@ -285,6 +317,182 @@ result = fast_sims.run_restricted_nbody(
 # Access final snapshot particle positions
 final_pos = result["part_xv"][:, -1, :3]
 ```
+
+#### Several species
+
+`xv_init` may hold more than one kind of particle.  Describe them with
+`species`, a list of [`Species`](main.md) in the order of the rows of
+`xv_init`, exactly as for `run_simulation` (the softening is not used), or
+with one mass per particle in `masses`.  The satellite potential is refitted
+from every particle that has mass; particles of zero mass (`mass=0.0`, for
+example stars treated as tracers of a dark-matter satellite) move in it
+without contributing.
+
+```python
+from nbody_streams import Species, fast_sims
+
+# xv_dm (N_dm, 6) and xv_st (N_st, 6): a dwarf in equilibrium, placed on its
+# orbit at time_end - time_total (see the IC helpers in main.md)
+xv = np.vstack([xv_dm, xv_st])
+dm = Species.dark(N=len(xv_dm), mass=1e9 / len(xv_dm))
+st = Species.star(N=len(xv_st), mass=1e7 / len(xv_st))    # mass=0.0: tracers
+
+result = fast_sims.run_restricted_nbody(
+    pot_host, None, sat_cen_start, xv_init=xv, species=[dm, st],
+    time_total=3.0, time_end=3.0,
+)
+
+a, b = result["species"]["star"]
+stars = result["part_xv"][a:b]                        # (N_st, Nsaves, 6)
+f_dm = result["bound_fraction_species"]["dark"]       # (Nsaves,)
+m_st = result["bound_mass_species"]["star"]           # (Nsaves,), M_sun
+```
+
+Here `sat_cen_start` is the centre of the satellite at the start of the run
+(with `xv_init` nothing is rewound), and `initmass=None` takes the total mass
+from the species.  The satellite potential stays spherical and is centred on
+the progenitor orbit, which is integrated in the host (with dynamical
+friction if `dynFric=True`), not followed from the particles.
+
+#### Convergence in `step_size`
+
+The satellite potential is frozen between updates, so the mass-loss history
+depends on how often it is updated.  The default `step_size=10` is not
+converged for a satellite that loses most of its mass: in a test run
+(Plummer sphere of 1e8 M_sun and 0.5 kpc, pericentre near 12 kpc, 3 time
+units) the final bound fraction is 0.17, 0.10, 0.06 and 0.04-0.06 for
+`step_size` = 20, 10, 5 and 2, on both backends.  Check the quantity you
+care about against a run with a smaller `step_size` (the cost grows as
+`1 / step_size`).
+
+---
+
+## CPU and GPU backends
+
+Both functions take the host potential either as an `agama.Potential` or as
+a [`PotentialGPU`](agama_helper.md), and run where the host lives:
+
+```python
+import agama
+from nbody_streams import fast_sims
+from nbody_streams.agama_helper import PotentialGPU
+
+params = [dict(type="NFW", mass=1e12, scaleRadius=20),
+          dict(type="MiyamotoNagai", mass=5e10, scaleRadius=3, scaleHeight=0.3)]
+
+pot_cpu = agama.Potential(*params)
+pot_gpu = PotentialGPU(**params[0]) + PotentialGPU(**params[1])
+
+kw = dict(initmass=2e4, sat_cen_present=[12, 3, 8, -40, 180, 60],
+          scaleradius=0.01, prog_pot_kind="Plummer", num_particles=100_000,
+          time_total=3.0, time_end=3.0)
+
+stream_cpu = fast_sims.create_particle_spray_stream(pot_cpu, **kw)   # Agama, CPU
+stream_gpu = fast_sims.create_particle_spray_stream(pot_gpu, **kw)   # GPU
+```
+
+`backend='auto'` (the default) follows the host.  `backend='cpu'` and
+`backend='gpu'` state the intent and raise a `TypeError` if the host is of
+the other kind; a host is never converted from one kind to the other.  Any
+`PotentialGPU` works as a host: analytic models, Multipole and CylSpline
+expansions, `Evolving` series (for example from
+`load_agama_evolving_potential(..., gpu=True)`), composites and modifiers,
+in `float64` or `precision='float32'`.
+
+The arguments, defaults and returned dictionaries are the same on both
+backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
+
+- The progenitor, the perturber and all particles are integrated by
+  [`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit) (the
+  particles with `'dprkn8'`, at `accuracy_integ`).  Snapshots
+  (`save_rate > 1`) are read from the integrator's dense output at the save
+  times (`output_times`), not interpolated afterwards.
+- The tidal tensor at the release points of the spray (for the Jacobi radius)
+  is a 4th-order central finite difference of the force, with step 1e-4 r in
+  float64 and 1e-3 r in float32.  It agrees with Agama's analytic derivatives
+  to a relative 1e-9 (median; 1e-6 at worst) in float64 and 1e-3 (median) in
+  float32, which changes Jacobi radii by the same relative amount.
+- In `run_restricted_nbody` the particles stay on the GPU for the whole run:
+  the satellite is refitted by `fit_multipole_gpu(lmax=0)` and the bound
+  mass is summed there.  The potential updates are as many as on the CPU,
+  spread evenly over the progenitor's orbital phase (the CPU path groups the
+  steps of Agama's integrator, which amounts to nearly the same).
+- The King progenitor is Agama's King model resampled as a GPU Multipole.
+  **Known limitation:** its force is in error by 1e-3 to 1e-2 inside the
+  scale radius.  Use `prog_pot_kind='Plummer'` on the GPU where that matters.
+
+### Agreement
+
+Particle spray, same `seed`: the release points and random offsets are the
+same, and the particles end within the integration error of each other.  In
+the analytic host above the median distance between the two backends'
+particles is 3e-5 kpc (99th percentile 5e-4 kpc) after 3 time units.  In a
+host built from expansions the two codes do not evaluate quite the same
+potential (Agama interpolates a Multipole in angle for lmax > 2, the GPU
+sums the harmonics; forces differ by about 1e-5), so converged orbits
+differ: 1.6e-3 kpc after 5 time units for one orbit in the m12i host below,
+and a median 5e-4 kpc between the two streams.
+
+Restricted N-body agrees statistically, not particle by particle: the update
+times are not identical and orbits inside the satellite are chaotic.  Over 8
+seeds at 3000 particles the final bound fractions of the two backends differ
+by -0.004 on average (largest difference 0.036), within the scatter between
+seeds (0.01-0.03), and both converge on the same value as `step_size`
+decreases.
+
+### Timing
+
+RTX 3080 Laptop GPU against Agama on 16 CPU threads; wall time of one call
+in seconds, after the first call (which compiles the orbit kernel, about
+10 s, then cached).  "GPU f32" is the host built with `precision='float32'`.
+
+**Particle spray** (`save_rate=1`, Plummer progenitor of 2e4 M_sun).
+Analytic host: NFW + Miyamoto-Nagai, `time_total=3`.  m12i host: a FIRE
+galaxy as 301 snapshots of a Multipole halo (lmax = 8) and a CylSpline disc,
+with the acceleration of its centre, `time_total=5.1`.
+
+| Host | Particles | Agama (CPU) | GPU | GPU f32 |
+|---|---|---|---|---|
+| analytic | 1e3 | 0.044 | 0.094 | 0.073 |
+| analytic | 1e4 | 0.40 | 0.14 | 0.11 |
+| analytic | 1e5 | 4.2 | 0.65 | 0.61 |
+| m12i | 1e3 | 16.5 | 6.6 | 2.5 |
+| m12i | 1e4 | 115 | 10.2 | 2.6 |
+| m12i | 1e5 | 1201 | 39.0 | 12.0 |
+
+With `save_rate=100` at 1e4 particles: 0.87 s (Agama) against 0.17 s in the
+analytic host, and 9.0 s (2.7 s in float32) on the GPU in m12i.
+
+**Restricted N-body** (Plummer satellite of 1e8 M_sun and 0.5 kpc,
+`time_total=3`, `step_size=10`, `save_rate=100`).
+
+| Host | Particles | Agama (CPU) | GPU | GPU f32 |
+|---|---|---|---|---|
+| analytic | 1e3 | 0.90 | 0.73 | |
+| analytic | 1e4 | 3.0 | 1.04 | |
+| analytic | 1e5 | 26.9 | 3.5 | |
+| m12i | 1e3 | 14.0 | | 6.0 |
+| m12i | 1e4 | 137 | 23.7 | 7.9 |
+| m12i | 1e5 | | | 19.9 |
+
+Empty cells were not measured.  In the m12i host the GPU run makes fewer
+potential updates than the CPU run at the same `step_size` (70 against 107):
+`nbody_streams.orbit` ends its steps on the snapshot times of an `Evolving`
+potential and needs fewer steps for the progenitor orbit than Agama does.
+
+How to read these numbers:
+
+- The GPU integrates each orbit on one GPU thread, and a call lasts as long
+  as its slowest orbit.  One thread is slow (about 0.4 ms per force
+  evaluation in the m12i host in float64, 0.1 ms with float32 expansions), so
+  the single progenitor orbit sets a floor: 1 s (float32) to 3 s (float64) of
+  every m12i spray above, and 2 to 6 s of every m12i restricted N-body run.
+  The particles cost little on top of that until the GPU is full.
+- In a cheap analytic host the CPU wins below about 1e4 particles.
+- Loading the potential is not included: for the m12i series about 15 s on
+  the GPU and 3 s in Agama.
+- This card runs float64 at 1/64 of its float32 rate.  GPUs with full-rate
+  float64 have not been measured.
 
 ---
 
@@ -337,3 +545,8 @@ by default (`ln_Lambda = log(b_max / b_min)` where `b_max = r`,
 `b_min = G M / v^2`).  Provide `pot_for_dynFric_sigma` if a specific
 potential should be used for the velocity-dispersion profile; otherwise
 a Milky Way fallback profile is used.
+
+On the GPU backend the orbit with friction is still integrated on the CPU
+(one orbit, with SciPy), with the host force and density evaluated by the
+`PotentialGPU`.  `pot_for_dynFric_sigma`, if given, is an `agama.Potential`
+on both backends.

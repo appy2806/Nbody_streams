@@ -1176,8 +1176,10 @@ exported as `nbody_streams.orbit`.
 
 ```python
 orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
-      Omega=0.0, method="dprkn8", maxNumSteps=100_000_000, dtype=np.float64)
+      Omega=0.0, method="dprkn8", maxNumSteps=100_000_000, dtype=np.float64,
+      output_times=None)
     -> times (N, trajsize), trajectories (N, trajsize, 6)
+    -> times (S,), trajectories (N, S, 6)          # with output_times
 ```
 
 ```python
@@ -1195,6 +1197,11 @@ times, traj = nbs.orbit(pot, ic, time=3.0, trajsize=200)   # (N, 200), (N, 200, 
 
 # every orbit with its own start time, all ending at t_end (stream particles)
 _, xv = nbs.orbit(pot, ic, time=t_end - t_release, timestart=t_release)
+
+# the same orbits, all sampled at the same 50 times (NaN before release)
+t_save = np.linspace(t_start, t_end, 50)
+_, snaps = nbs.orbit(pot, ic, time=t_end - t_release, timestart=t_release,
+                     output_times=t_save)                  # snaps: (N, 50, 6)
 ```
 
 Each orbit runs on its own GPU thread, with its own start time, duration and
@@ -1217,9 +1224,39 @@ compiled once (about 10 s the first time, then cached by CuPy).
 | `method` | `'dprkn8'` or `'dop853'` | default is `'dprkn8'` (Agama: `'dop853'`); no `'hermite'` |
 | `maxNumSteps` | limit on steps per orbit; the only limit on the duration of the kernel launch, which cannot be interrupted (lower it when trying out new potentials or initial conditions) | |
 | `dtype` | `float64` or `float32` output; the integration is always double | default is `float64` (Agama: `float32`) |
+| `output_times` | `(S,)` absolute times, strictly increasing, at which every orbit is sampled; see below | not in Agama (its counterpart is `dtype=object` and calling each interpolator) |
 
 Not available: `trajsize=0` (output at every step), per-orbit `trajsize`,
-`dtype=object` interpolators, `der`, `lyapunov`, `targets`.
+`dtype=object` interpolators (use `output_times`), `der`, `lyapunov`,
+`targets`.
+
+### Output at shared times (`output_times`)
+
+`trajsize` samples each orbit on its own grid, between its own start and end.
+Orbits that start at different times (stream particles released along a
+progenitor orbit, chunks of a longer run) are usually wanted at the *same*
+times instead. `output_times=t` gives that: `t` is a 1-D array of absolute
+times, strictly increasing, and the result is `times = t` (shape `(S,)`) and
+`trajectories` of shape `(N, S, 6)`.
+
+- Each sample is taken from the dense output of the step that contains it,
+  the same interpolant `trajsize` uses, inside the kernel. Nothing
+  is stored between samples, so the memory is `N * S * 6` numbers whatever
+  the number of steps.
+- A time outside the span of an orbit (`timestart` to `timestart + time`) is
+  NaN for that orbit. The ends of the span are included (to rounding, 10
+  machine epsilons of the time), so an orbit released exactly at an output
+  time is there with its initial condition.
+- It works for orbits integrated backwards (`time < 0`; `t` is still
+  increasing) and in a rotating frame, and does not change the orbits:
+  samples are read off the steps the integrator takes anyway.
+- It cannot be combined with `trajsize` other than 1. An orbit that stops
+  early (`maxNumSteps`) has NaN at the times it did not reach.
+
+Against `agama.orbit(..., dtype=object)` interpolators evaluated at the same
+times the samples agree to about 1e-8 kpc (the accuracy of Agama's
+interpolators), and they are identical to `trajsize` output where the two
+grids coincide.
 
 ### Integrators
 

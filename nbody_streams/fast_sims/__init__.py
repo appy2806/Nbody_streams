@@ -2,7 +2,9 @@
 
 Lightweight alternatives to full N-body integration for generating
 stellar streams: particle spray, restricted N-body, and related
-techniques.  All methods use Agama for the host potential.
+techniques.  The host potential selects where a method runs: an
+``agama.Potential`` on the CPU with Agama, a ``PotentialGPU`` on the GPU
+with :func:`nbody_streams.orbit`.
 
 Usage
 -----
