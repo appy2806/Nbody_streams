@@ -382,3 +382,44 @@ class TestAgamaOrbitCompat:
         assert _common._ORBIT_TAKES_SEPARATE_TIME is False
         for a, b in zip(native, legacy):
             np.testing.assert_array_equal(a, b)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  Perturber mass window at the simulation boundaries                     ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+class TestPerturberWindowBoundaries:
+    """A window edge just inside a boundary must not break the scale table."""
+
+    T_WINDOW = 0.2
+    PERTURBER = dict(
+        mass=1e8, scaleRadius=1.0,
+        w_subhalo_impact=np.array([15.0, 0.0, 0.0, 0.0, 180.0, 20.0]),
+    )
+
+    @staticmethod
+    def _impact_time(boundary, half, sign):
+        """Impact time whose window edge lands just inside *boundary*."""
+        t = boundary + sign * half
+        while not (sign * ((t - sign * half) - boundary) > 0):
+            t = np.nextafter(t, sign * np.inf)
+        edge = t - sign * half
+        assert 0 < sign * (edge - boundary) < 1e-12
+        return float(t)
+
+    @pytest.mark.parametrize("edge", ["turn_on", "turn_off"])
+    def test_edge_just_inside_boundary(self, pot_host, edge):
+        from nbody_streams.fast_sims._common import _create_perturber_potential
+
+        t_start = TIME_END - TIME_TOTAL
+        half = self.T_WINDOW / 2
+        if edge == "turn_on":   # t_on a hair after t_start
+            time_impact, t_check = self._impact_time(t_start, half, +1), t_start
+        else:                   # t_off a hair before time_end
+            time_impact, t_check = self._impact_time(TIME_END, half, -1), TIME_END
+
+        pot = _create_perturber_potential(
+            dict(self.PERTURBER, time_impact=time_impact), pot_host,
+            time_total=TIME_TOTAL, time_end=TIME_END, t_window=self.T_WINDOW,
+        )
+        # The edge is treated as on the boundary: mass is on there.
+        assert pot.potential([0.0, 0.0, 0.0], t=t_check) < 0

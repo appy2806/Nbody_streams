@@ -1,7 +1,6 @@
 {
   "0": "_make_ic",
   "2": "sph_kernels.py",
-  "3": "_load.py",
   "4": "_nfw_potential",
   "7": "`nbody_streams.viz` — Visualization",
   "8": "convert_coords",
@@ -67,14 +66,12 @@
   "105": "_cylspl_potential_kernel.cu",
   "106": "AGAMA_GPU — Development Notes",
   "107": "test_phase3_cylspline.py",
-  "108": "cuda_mem",
   "109": "plot_stream_evolution",
   "111": "get_smoothing_lengths",
   "113": "Public API",
   "114": "vec<3,float>",
   "115": "_multipole_potential_kernel.cu",
   "118": "GroupData",
-  "123": "test_tree.py",
   "124": "run_nbody_gpu",
   "129": "nbody_streams — Documentation",
   "130": "CLAUDE.md",
@@ -184,9 +181,7 @@
   "288": "TreeGPU handle",
   "290": "Reading API",
   "291": "[2.3.0] - 2026-05-12",
-  "292": "Upgrade Notes",
   "293": "timing_sweep.py",
-  "297": "BuildCounters",
   "302": "__init__.py",
   "308": "Species dataclass"
 }
