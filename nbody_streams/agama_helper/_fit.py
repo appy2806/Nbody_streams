@@ -216,13 +216,14 @@ def fit_potential(
         log₁₀(T/K) threshold separating cold (→ CylSpline) from hot
         (→ Multipole) gas, by default 4.5.
     gpu : bool, optional
-        Fit the Multipole expansion on the GPU with
-        :func:`~nbody_streams.agama_helper.fit_multipole_gpu` instead of
-        Agama, by default ``False``.  Same algorithm and parameters; the
-        coefficient file has the same format and agrees with Agama's far
-        below the sampling noise of the fit.  Requires CuPy.  The CylSpline
-        expansion is always fitted by Agama; with ``kind='dark'`` and
-        ``gpu=True`` Agama is not needed at all.
+        Fit both expansions on the GPU instead of with Agama, by default
+        ``False``: the Multipole with
+        :func:`~nbody_streams.agama_helper.fit_multipole_gpu`, the CylSpline
+        with :func:`~nbody_streams.agama_helper.fit_cylspline_gpu`.  Same
+        algorithms and parameters; the coefficient files have the same
+        format and names and agree with Agama's far below the sampling noise
+        of the fits (the CylSpline to rounding).  Requires CuPy; Agama is not
+        needed at all.
 
     Returns
     -------
@@ -230,11 +231,12 @@ def fit_potential(
         ``{"multipole": [path, ...], "cylspline": [path, ...]}`` listing files
         written for each expansion type.
     """
-    if not (gpu and kind == "dark"):
+    if not gpu:
         _require_agama()
         import agama
     if gpu:
         from ._fit_multipole import fit_multipole_gpu
+        from ._fit_cylspline import fit_cylspline_gpu
         from ._cupy import require_cupy
         require_cupy("fit_potential(gpu=True)")
 
@@ -413,18 +415,23 @@ def fit_potential(
                     if verbose:
                         print("  No disk/bar particles; skipping CylSpline.")
                 else:
-                    p_bar = agama.Potential(
-                        type="CylSpline",
-                        particles=(pos_bar, m_bar),
-                        mmax=l, symmetry=s,
-                        rmin=0.1, rmax=rmax_exp,
-                    )
                     fname = f"{nsnap_str}.bar.{sym_label}_{l}"
                     if halo:
                         fname += f".{halo}"
                     fname += f".coef_cylsp_{file_ext}"
                     path = str(save_dir_path / fname)
-                    p_bar.export(path)
+                    if gpu:
+                        coefs = fit_cylspline_gpu(
+                            pos_bar, m_bar, mmax=l, symmetry=s, rmin=0.1, rmax=rmax_exp)
+                        Path(path).write_text(coefs.to_coef_string())
+                    else:
+                        p_bar = agama.Potential(
+                            type="CylSpline",
+                            particles=(pos_bar, m_bar),
+                            mmax=l, symmetry=s,
+                            rmin=0.1, rmax=rmax_exp,
+                        )
+                        p_bar.export(path)
                     output_files["cylspline"].append(path)
                     if verbose:
                         print(f"  Saved CylSpline → {path}")
