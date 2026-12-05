@@ -530,6 +530,125 @@ def test_dense_output_at_default_accuracy():
     assert np.median(e[:, 1:-1]) < 5 * np.median(e[:, -1]) + 1e-9
 
 
+# -- output at common absolute times ----------------------------------------
+
+def _agama_sampled(pot, ic, time, timestart, ts, **kw):
+    """agama.orbit's interpolators evaluated at the common times *ts*."""
+    res = agama.orbit(potential=pot, ic=ic, time=time, timestart=timestart, dtype=object,
+                      verbose=False, **kw)
+    return np.stack([o(ts) for o in res])
+
+
+@pytest.mark.parametrize("method", ["dprkn8", "dop853"])
+@pytest.mark.parametrize("sign", [+1, -1])
+def test_output_times_match_agama_interpolators(method, sign):
+    """Orbits that start at different times, sampled at common times: filled
+    inside each orbit's own span, NaN outside, as Agama's interpolators."""
+    pg, pa = _host_pair()
+    rng = np.random.default_rng(3)
+    n = 300
+    ic = _ics(n)
+    t_release = rng.uniform(0.0, 1.9, n)
+    if sign > 0:
+        t0, T = t_release, 2.0 - t_release          # released at t_release, all end at 2
+    else:
+        t0, T = np.full(n, 2.0), t_release - 2.0    # all start at 2, back to t_release
+    # no sample exactly on an end of a span: there the two codes may differ
+    # by rounding in which side they put it
+    ts = np.linspace(0.013, 1.987, 29)
+    tg, xg = nbs.orbit(pg, ic, T, t0, accuracy=1e-11, method=method, output_times=ts)
+    xa = _agama_sampled(pa, ic, T, t0, ts, accuracy=1e-11)
+    assert tg.shape == (29,) and np.array_equal(tg, ts)
+    assert xg.shape == (n, 29, 6) and xg.dtype == np.float64
+    inside = ts[None, :] >= t_release[:, None]
+    assert np.array_equal(np.isfinite(xg).all(axis=2), inside)
+    assert np.array_equal(np.isfinite(xa).all(axis=2), inside)
+    # Agama's interpolators are less accurate than its step ends; the tight
+    # check of the samples is test_output_times_equal_the_trajsize_grid
+    d = _dx(xg, xa)[inside]
+    assert np.median(d) < 1e-6 and d.max() < 1e-4
+
+
+@pytest.mark.parametrize("interp", [True, False])
+def test_output_times_equal_the_trajsize_grid(interp):
+    """On the grid that trajsize would use, the samples are the same numbers,
+    also when steps end on the snapshot times of an Evolving potential."""
+    pot, _ = _evolving(interp)
+    ic = _ics(60)
+    for time, t0 in ((1.7, -0.1), (-1.7, 1.6)):
+        tr, xr = nbs.orbit(pot, ic, time, t0, trajsize=41)
+        grid = tr[0] if time > 0 else tr[0][::-1]
+        ts, xs = nbs.orbit(pot, ic, time, t0, output_times=grid)
+        if time < 0:
+            xs = xs[:, ::-1]
+        # the regular grid is t0 + k * interval and the shared one is given:
+        # the sample times agree to rounding, hence the samples do too
+        assert np.abs(xs - xr).max() < 1e-9
+        assert np.array_equal(xs[:, 0], ic)
+
+
+def test_output_times_shapes_and_edges():
+    pg, _ = _host_pair()
+    ic = _ics(6)
+    ts = np.array([0.5, 1.0, 1.5, 4.0])
+    # one orbit: (S,) and (S, 6); the times after its end are NaN
+    t, x = nbs.orbit(pg, ic[0], 2.0, output_times=ts)
+    assert t.shape == (4,) and x.shape == (4, 6)
+    assert np.all(np.isfinite(x[:3])) and np.all(np.isnan(x[3]))
+    # samples on both ends of the span are filled: start = the IC, end = the
+    # final state that trajsize=1 returns
+    t, x = nbs.orbit(pg, ic, 1.0, 0.5, output_times=ts)
+    end = nbs.orbit(pg, ic, 1.0, 0.5)[1][:, 0]
+    assert np.array_equal(x[:, 0], ic) and np.abs(x[:, 2] - end).max() < 1e-9
+    assert np.all(np.isnan(x[:, 3]))
+    # CuPy in, CuPy out; float32 output
+    t, x = nbs.orbit(pg, cp.asarray(ic), 2.0, output_times=cp.asarray(ts), dtype=np.float32)
+    assert isinstance(t, cp.ndarray) and isinstance(x, cp.ndarray)
+    assert x.dtype == np.float32 and x.shape == (6, 4, 6)
+    # one output time
+    t, x = nbs.orbit(pg, ic, 2.0, output_times=[1.0])
+    assert t.shape == (1,) and x.shape == (6, 1, 6) and np.all(np.isfinite(x))
+    # zero duration: only a sample at the start time exists
+    t, x = nbs.orbit(pg, ic, np.array([0.0, 1.0] * 3), 1.0, output_times=ts)
+    assert np.array_equal(x[0, 1], ic[0]) and np.all(np.isnan(x[0, [0, 2, 3]]))
+    assert np.all(np.isnan(x[1, 0])) and np.all(np.isfinite(x[1, 1:3]))
+    # no orbits
+    t, x = nbs.orbit(pg, np.empty((0, 6)), 1.0, output_times=ts)
+    assert t.shape == (4,) and x.shape == (0, 4, 6)
+    # the order of the orbits does not matter (they are queued longest first)
+    rng = np.random.default_rng(2)
+    big = _ics(3000)
+    t0 = rng.uniform(0.0, 1.0, 3000)
+    a = O._orbit_impl(pg, big, 1.5 - t0, t0, output_times=ts, _threads=256)[1]
+    b = O._orbit_impl(pg, big, 1.5 - t0, t0, output_times=ts, _threads=256, _sort=False)[1]
+    assert np.array_equal(a, b, equal_nan=True)
+
+
+def test_output_times_in_a_rotating_frame():
+    kw = dict(type="Logarithmic", v0=200.0, scaleRadius=1.0, axisRatioY=0.8, axisRatioZ=0.6)
+    pg, pa = PotentialGPU(**kw), agama.Potential(**kw)
+    ic = _ics(40, r=5.0)
+    t0 = np.linspace(0.0, 0.8, 40)
+    ts = np.linspace(0.011, 0.989, 12)
+    xg = nbs.orbit(pg, ic, 1.0 - t0, t0, accuracy=1e-11, Omega=35.0, output_times=ts)[1]
+    xa = _agama_sampled(pa, ic, 1.0 - t0, t0, ts, accuracy=1e-11, Omega=35.0)
+    inside = ts[None, :] >= t0[:, None]
+    assert np.array_equal(np.isfinite(xg).all(axis=2), inside)
+    assert _dx(xg, xa)[inside].max() < 1e-5
+
+
+def test_output_times_bad_arguments():
+    pg, _ = _host_pair()
+    ic = _ics(4)
+    with pytest.raises(ValueError, match="not both"):
+        nbs.orbit(pg, ic, 1.0, trajsize=5, output_times=[0.5, 1.0])
+    for bad in ([], [[0.1, 0.2]], [0.2, 0.1], [0.1, 0.1], [0.1, np.nan], [0.1, np.inf]):
+        with pytest.raises(ValueError, match="output_times"):
+            nbs.orbit(pg, ic, 1.0, output_times=bad)
+    with pytest.raises(TypeError, match="real"):
+        nbs.orbit(pg, ic, 1.0, output_times=np.array([0.1, 0.2], dtype=complex))
+
+
 @pytest.mark.parametrize("method", ["dprkn8", "dop853"])
 def test_rotating_frame(method):
     kw = dict(type="Logarithmic", v0=200.0, scaleRadius=1.0, axisRatioY=0.8, axisRatioZ=0.6)

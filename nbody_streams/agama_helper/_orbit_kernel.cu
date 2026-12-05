@@ -1137,8 +1137,8 @@ __device__ __forceinline__ void orb_rotate(double ang, double sgn, double* y)
     const int* nodes, const double* dpool, const int* ipool,                   \
     const orb_u64* ppool, const int* splines, int root, double Omega,          \
     const double* brk, int nbrk, int jumps, double accuracy, int max_steps,    \
-    int nsamp, int out_f32, void* out, double* tfinal, int* status,            \
-    int* nstep, int* neval, int* queue, int N
+    int nsamp, const double* tout, int ntout, int out_f32, void* out,          \
+    double* tfinal, int* status, int* nstep, int* neval, int* queue, int N
 
 // Threads do not own an orbit: each takes the next unstarted one from a
 // shared counter, integrates it, and comes back for another.  All threads
@@ -1165,6 +1165,12 @@ __device__ __forceinline__ double orb_bound(double t, double tend, double sign,
 
 // jumps != 0: some of the break times are jumps of the force (nearest-snapshot
 // Evolving nodes), not kinks.
+//
+// Output.  ntout == 0: nsamp samples per orbit at regular intervals of its own
+// time span (nsamp == 1: the final state only).  ntout > 0: the samples are
+// taken at the ntout (== nsamp) absolute times tout[], increasing and shared
+// by all orbits; an orbit fills those inside its own time span, ends included,
+// and leaves the others as the caller initialised them (NaN).
 template <typename ST>
 __device__ void orb_run(ORB_ARGS)
 {
@@ -1173,13 +1179,14 @@ __device__ void orb_run(ORB_ARGS)
     S.C.root = root; S.C.sel = 0; S.C.tsel = 0.0; S.Omega = Omega; S.neval = 0;
     S.naf = 0; S.noise = 0.0;
 
-    const bool dense = nsamp > 1;
+    const bool shared = ntout > 0;
+    const bool dense = shared || nsamp > 1;
     ST st;
     int i = -1;                     // the orbit in hand, -1: none
     bool trying = false;            // a step has been started and not yet accepted
     double t0 = 0, tend = 0, t = 0, sign = 1, interval = 0, maxStep = 0, target = 0;
     bool atbrk = false, stale = false;
-    int ib = -1, ns = 0;
+    int ib = -1, ns = 0, kout = 0;  // kout: next shared output time to fill
     size_t row0 = 0;
     double y[6];
 
@@ -1193,7 +1200,9 @@ __device__ void orb_run(ORB_ARGS)
             for (int c = 0; c < 6; ++c) y[c] = ic[6*(size_t)i + c];
             row0 = (size_t)i * nsamp;
             if (T == 0 || !orb_finite(tend)) {
-                for (int k = 0; k < nsamp; ++k) orb_store(out, out_f32, row0 + k, y);
+                for (int k = 0; k < nsamp; ++k)
+                    if (!shared || fabs(tout[k] - t0) <= ORB_ROUNDOFF * fabs(t0))
+                        orb_store(out, out_f32, row0 + k, y);
                 tfinal[i] = t0; status[i] = orb_finite(tend) ? 0 : 2;
                 nstep[i] = 0; neval[i] = 0;
                 i = -1;
@@ -1202,8 +1211,27 @@ __device__ void orb_run(ORB_ARGS)
             if (Omega != 0.0) orb_rotate(Omega * t0, -1.0, y);
             S.neval = 0; S.naf = 0; S.noise = 0.0;
             sign = T > 0 ? +1 : -1;
-            interval = dense ? fabs(T) / (nsamp - 1) : 0.0;
+            interval = (dense && !shared) ? fabs(T) / (nsamp - 1) : 0.0;
             t = t0; ns = 0; trying = false; stale = false;
+            if (shared) {
+                // the first output time the orbit reaches: the first at or
+                // after t0 (forwards), the last at or before it (backwards)
+                const double dtr = ORB_ROUNDOFF * fabs(t0);
+                int lo = 0, hi = ntout;
+                if (sign > 0) {
+                    while (lo < hi) {
+                        const int mid = (lo + hi) >> 1;
+                        if (tout[mid] < t0 - dtr) lo = mid + 1; else hi = mid;
+                    }
+                    kout = lo;
+                } else {
+                    while (lo < hi) {
+                        const int mid = (lo + hi) >> 1;
+                        if (tout[mid] <= t0 + dtr) lo = mid + 1; else hi = mid;
+                    }
+                    kout = lo - 1;
+                }
+            }
 
             // next break time ahead of t: brk[ib] (ib outside [0, nbrk): none)
             ib = -1;
@@ -1252,7 +1280,20 @@ __device__ void orb_run(ORB_ARGS)
         else {
             trying = false;
             const double h = st.prev;
-            if (dense) {
+            if (shared) {
+                // every output time up to the end of this step, the end
+                // included to rounding (as in the regular grid below)
+                const double te = t + h;
+                const double dtr = ORB_ROUNDOFF * fmax(fmax(fabs(te), fabs(t)), fabs(t0));
+                while (kout >= 0 && kout < ntout && sign * (tout[kout] - te) <= dtr) {
+                    const double off = fmin(fmax(sign * (tout[kout] - t), 0.0), sign * h) * sign;
+                    st.sol(off, y);
+                    if (Omega != 0.0) orb_rotate(Omega * (t + off), +1.0, y);
+                    orb_store(out, out_f32, row0 + (size_t)kout, y);
+                    kout += (sign > 0 ? 1 : -1);
+                }
+            }
+            else if (dense) {
                 // orbit.cpp::RuntimeTrajectory::processTimestep
                 const double te = t + h;
                 const double dtr = ORB_ROUNDOFF * fmax(fmax(fabs(te), fabs(t)), fabs(t0));
@@ -1292,8 +1333,8 @@ __device__ void orb_run(ORB_ARGS)
 
 #define ORB_PASS                                                               \
     ic, tstart, ttotal, nodes, dpool, ipool, ppool, splines, root, Omega,      \
-    brk, nbrk, jumps, accuracy, max_steps, nsamp, out_f32, out, tfinal, status,\
-    nstep, neval, queue, N
+    brk, nbrk, jumps, accuracy, max_steps, nsamp, tout, ntout, out_f32, out,   \
+    tfinal, status, nstep, neval, queue, N
 
 extern "C" __global__ void orbit_dop853(ORB_ARGS) { orb_run<OrbDOP853>(ORB_PASS); }
 extern "C" __global__ void orbit_dprkn8(ORB_ARGS) { orb_run<OrbDPRKN8>(ORB_PASS); }

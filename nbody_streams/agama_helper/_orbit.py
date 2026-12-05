@@ -426,10 +426,13 @@ def _n_threads(n: int) -> int:
 
 def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
                 Omega=0.0, method="dprkn8", maxNumSteps=100_000_000,
-                dtype=np.float64, _sort=True, _threads=None, _breaks=True):
+                dtype=np.float64, output_times=None, _sort=True, _threads=None,
+                _breaks=True, _tables=None):
     """:func:`orbit`, also returning per-orbit diagnostics as a dict
     (``status``, ``nsteps``, ``nevals`` per orbit; ``n_breaks``).
-    ``_breaks=False`` lets steps run across snapshot times (for testing)."""
+    ``_breaks=False`` lets steps run across snapshot times (for testing).
+    ``_tables``: the :class:`_Tables` of *potential*, when the caller already
+    has them (several calls in the same potential)."""
     require_cupy("orbit()")
     from ._potential import _GPUPotBase
 
@@ -466,6 +469,18 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     out_dtype = np.dtype(dtype)
     if out_dtype not in (np.dtype(np.float64), np.dtype(np.float32)):
         raise ValueError("dtype must be float64 or float32.")
+    tout = None
+    if output_times is not None:
+        if trajsize != 1:
+            raise ValueError("Give trajsize or output_times, not both.")
+        if np.iscomplexobj(output_times):
+            raise TypeError("output_times must be real.")
+        tout = cp.ascontiguousarray(cp.asarray(output_times, dtype=cp.float64))
+        if tout.ndim != 1 or tout.size == 0:
+            raise ValueError("output_times must be a 1-D array of at least one time "
+                             "(the same for all orbits).")
+        if not bool(cp.isfinite(tout).all()) or not bool((tout[1:] > tout[:-1]).all()):
+            raise ValueError("output_times must be finite and strictly increasing.")
 
     on_gpu = isinstance(ic, cp.ndarray)
     if np.iscomplexobj(ic):
@@ -489,18 +504,20 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     t0 = per_orbit(timestart, "timestart")
     if not bool((cp.isfinite(T) & cp.isfinite(t0)).all()):
         raise ValueError("time and timestart must be finite.")
-    S = int(trajsize)
+    S = int(trajsize) if tout is None else int(tout.size)
 
     info = dict(status=np.zeros(n, np.int32), nsteps=np.zeros(n, np.int32),
                 nevals=np.zeros(n, np.int32), n_breaks=0)
     xp = cp if on_gpu else np
     # before anything is returned: a potential orbit() cannot integrate in is
     # an error whatever the number of orbits
-    tab = _Tables(potential)
+    tab = _Tables(potential) if _tables is None else _tables
     info["n_breaks"] = tab.n_breaks
     if n == 0:
         times = xp.empty((0, S), dtype=np.float64)
         traj = xp.empty((0, S, 6), dtype=out_dtype)
+        if tout is not None:
+            times = tout if on_gpu else cp.asnumpy(tout)
         return times, traj, info
 
     for kind, names in tab.f32_leaves.items():
@@ -540,10 +557,14 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
         (ic_d, t0, T) + tab.args() + (
             np.float64(Omega), tab.d_breaks, np.int32(tab.n_breaks if _breaks else 0),
             np.int32(bool(tab.jumps and _breaks)), np.float64(accuracy), np.int32(min(int(maxNumSteps), 2**31 - 1)),
-            np.int32(S), np.int32(out_dtype == np.dtype(np.float32)), out,
+            np.int32(S), tout if tout is not None else tfinal,
+            np.int32(0 if tout is None else S),
+            np.int32(out_dtype == np.dtype(np.float32)), out,
             tfinal, status, nstep, neval, queue, np.int32(n)))
 
-    if S > 1:
+    if tout is not None:
+        times = None                        # the shared times, set below
+    elif S > 1:
         # the first sample is the initial condition, also for an orbit that
         # fails on its first step
         out[:, 0] = cp.where(cp.isnan(out[:, 0]), ic_d.astype(out_dtype), out[:, 0])
@@ -558,8 +579,12 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     if order is not None:
         inv = cp.empty_like(order)
         inv[order] = cp.arange(n)
-        times, out = times[inv], out[inv]
+        out = out[inv]
+        if times is not None:
+            times = times[inv]
         status, nstep, neval = status[inv], nstep[inv], neval[inv]
+    if tout is not None:
+        times = tout
 
     info.update(status=cp.asnumpy(status), nsteps=cp.asnumpy(nstep),
                 nevals=cp.asnumpy(neval))
@@ -570,19 +595,22 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
             f"orbit(): {nbad} of {n} orbits did not reach their end time "
             f"({nmax} hit maxNumSteps, {nbad - nmax} had the step size collapse or "
             "become non-finite). "
-            + ("Their times give where they stopped." if S == 1
+            + ("Their times give where they stopped." if S == 1 and tout is None
                else "The samples they did not reach are NaN."),
             RuntimeWarning, stacklevel=3)
 
     if not on_gpu:
         times, out = cp.asnumpy(times), cp.asnumpy(out)
     if single:
-        times, out = times[0], out[0]
+        out = out[0]
+        if tout is None:
+            times = times[0]
     return times, out, info
 
 
 def orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
-          Omega=0.0, method="dprkn8", maxNumSteps=100_000_000, dtype=np.float64):
+          Omega=0.0, method="dprkn8", maxNumSteps=100_000_000, dtype=np.float64,
+          output_times=None):
     """
     Integrate orbits on the GPU in a :func:`PotentialGPU`.
 
@@ -624,19 +652,31 @@ def orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     dtype : float64 or float32, default float64
         Type of the returned trajectories.  The integration is always in
         double precision.  (``agama.orbit`` defaults to float32.)
+    output_times : (S,) array, optional
+        Absolute times at which every orbit is sampled, strictly increasing
+        and the same for all orbits, instead of the ``trajsize`` regular grid
+        of each orbit's own time span.  An orbit is sampled at the times
+        within ``[timestart, timestart + time]`` (ends included) and is NaN at
+        the others: this is what evaluating the ``dtype=object``
+        interpolators of ``agama.orbit`` at common times gives.  Use it for
+        snapshots of orbits that start at different times (a stream whose
+        particles are released one after another).
 
     Returns
     -------
-    times : array, shape (N, trajsize); (trajsize,) for a single orbit
+    times : array, shape (N, trajsize); (trajsize,) for a single orbit.
+        With ``output_times``: that array, shape (S,).
     trajectories : array, shape (N, trajsize, 6); (trajsize, 6) for a single orbit
-        NumPy arrays, or CuPy arrays when ``ic`` is a CuPy array.
+        NumPy arrays, or CuPy arrays when ``ic`` is a CuPy array.  With
+        ``output_times`` the shape is (N, S, 6), or (S, 6).
 
     Notes
     -----
     Orbits that do not reach their end time (``maxNumSteps``, or a step size
     that collapses) raise a ``RuntimeWarning``.  With ``trajsize=1`` their
     time is where they stopped; otherwise the samples they did not reach, and
-    the times of those samples, are NaN.
+    the times of those samples, are NaN (with ``output_times`` the samples
+    only: the times are the ones given).
 
     All orbits are integrated in one kernel launch, which cannot be
     interrupted (Ctrl-C takes effect when it returns).  ``maxNumSteps`` is the
@@ -644,8 +684,9 @@ def orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     initial conditions that may send orbits somewhere the steps become tiny.
 
     Not available here: ``trajsize=0`` (output at every step), per-orbit
-    ``trajsize``, ``dtype=object`` interpolators, ``der``, ``lyapunov``,
-    ``targets`` and the ``'hermite'`` method.
+    ``trajsize``, ``dtype=object`` interpolators (``output_times`` covers
+    sampling at common times), ``der``, ``lyapunov``, ``targets`` and the
+    ``'hermite'`` method.
 
     Examples
     --------
@@ -655,5 +696,5 @@ def orbit(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     >>> _, xv = orbit(pot, ic, time=-t_release, timestart=0.0)    # per-orbit times; xv is (N, 1, 6)
     """
     times, traj, _ = _orbit_impl(potential, ic, time, timestart, trajsize, accuracy,
-                                 Omega, method, maxNumSteps, dtype)
+                                 Omega, method, maxNumSteps, dtype, output_times)
     return times, traj
