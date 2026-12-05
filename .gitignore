@@ -65,3 +65,8 @@ graphify-out/20*/
 
 # local feature task notes, not for the repo
 new_feat_task.md
+# local graphify state, rewritten by every build
+graphify-out/.graphify_build_state.json
+graphify-out/.graphify_labels.json.sig
+graphify-out/.graphify_labels.pending.json
+graphify-out/.graphify_partition_cache.json
