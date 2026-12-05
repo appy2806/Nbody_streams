@@ -685,6 +685,9 @@ def fit_cylspline_gpu(
     what limits it.  The Green's function itself is Agama's approximation,
     accurate to ~1e-8 (m = 0) to a few 1e-6 (m = 12).
 
+    ``precision='float32'`` changes the m != 0 terms by 1e-7 to 6e-7 of their
+    own size (a few 1e-9 of the m = 0 term) and leaves m = 0 unchanged.
+
     Examples
     --------
     >>> from nbody_streams import agama_helper as ah

@@ -1789,10 +1789,10 @@ gas are fitted with a CylSpline expansion. `kind` selects which: `"whole"`
 (both, the default), `"dark"` (Multipole only) or `"bar"` (CylSpline only).
 `sym` and `pole_l` also take lists, giving one fit per combination.
 
-`gpu=True` fits the Multipole expansion with `fit_multipole_gpu` (below)
-instead of Agama: same parameters, same file format and names. It requires
-CuPy. The CylSpline expansion is always fitted by Agama; with `kind="dark"`
-and `gpu=True` Agama is not needed at all.
+`gpu=True` fits the Multipole expansion with `fit_multipole_gpu` and the
+CylSpline expansion with `fit_cylspline_gpu` (both below) instead of Agama:
+same parameters, same file format and names. It requires CuPy, and Agama is
+then not needed at all.
 
 ### `fit_multipole_gpu(pos, mass, *, lmax=6, mmax=None, symmetry=None, gridSizeR=25, rmin=0.0, rmax=0.0, smoothing=1.0, precision="float64", G=agama.G) -> MultipoleCoefs`
 
@@ -1833,6 +1833,110 @@ without symmetry (Agama 2.1 s; 47 ms with `precision="float32"`); 1e4
 particles take 5-7 ms (Agama 6-17 ms), most of it the search for the
 smoothing parameter on the CPU.
 
+### `fit_cylspline_gpu(pos, mass, *, mmax=6, symmetry=None, gridSizeR=25, gridSizez=25, rmin=0.0, rmax=0.0, zmin=0.0, zmax=0.0, useDerivs=False, precision="float64", G=agama.G) -> CylSplineCoefs`
+
+`agama.Potential(type="CylSpline", particles=(pos, mass), ...)` with the work
+over particles on the GPU. Same algorithm, same parameters, same defaults.
+
+```python
+cc = ah.fit_cylspline_gpu(pos, mass, mmax=8, symmetry="n")   # NumPy or CuPy arrays
+pot_gpu = ah.PotentialGPU(cc)                 # evaluate on the GPU
+pot_cpu = cc.materialize_potential()          # or hand it to Agama
+open("disc.coef_cylsp", "w").write(cc.to_coef_string())
+```
+
+The fit is a direct sum: at every node `(R0, z0)` of a grid in the meridional
+plane, the m-th azimuthal harmonic of the potential is the sum over particles
+of the potential of a ring, a Legendre function `Q_{|m|-1/2}`. There is no
+smoothing and nothing to solve; the cost is (particles) x (nodes) x (orders),
+which is what the GPU is for. The grid, the harmonics kept for each symmetry,
+the Green's function (Agama's approximation to `Q`, with its tables, branches
+and thresholds) and the treatment of special cases are Agama's.
+
+| Parameter | Meaning (as in Agama) |
+|---|---|
+| `mmax` | Order of the expansion in phi, at most 12. Ignored (0) for an axisymmetric fit. |
+| `symmetry` | `"a"`, `"t"`, `"b"`, `"r"`, `"n"` (first letter of the name; `"s"` acts as `"a"`) or a numeric code 0-63. Required. With z-reflection symmetry the grid covers z >= 0 and every particle is also taken at -z. |
+| `gridSizeR`, `gridSizez` | Number of nodes in R and in z >= 0, including the one at 0. Without z-reflection symmetry the z grid is mirrored: `2 * gridSizez - 1` nodes. |
+| `rmin`, `rmax`, `zmin`, `zmax` | First node beyond 0 and last node of each grid [kpc]; `0` lets Agama's rule choose from the particles (`zmin`, `zmax` then copy `rmin`, `rmax`). |
+| `useDerivs` | Also sum `dPhi/dR` and `dPhi/dz` (`dphi_dR`, `dphi_dz` of the result; two more sections in the file, which make Agama interpolate with quintic splines). Default `False`: Agama's Python interface does not compute them for particles either. Takes 1.7 to 2 times as long. |
+| `precision` | `"float64"` (default) or `"float32"`: arithmetic of the m != 0 terms. The geometry and the m = 0 term are always double. Single precision is 2.5 to 5 times faster on a consumer GPU when there are m != 0 terms. |
+| `G` | Gravitational constant; `1` for dimensionless N-body units. |
+
+The result is what `read_coefs` returns for the file Agama would export:
+`phi[m]` of shape `(gridSizeR, nz)` for the harmonics the symmetry allows,
+`m_values`, `R_grid`, `z_grid` and the same `symmetry`/`mmax` metadata. The
+outer asymptote and the spline scaling are not part of the coefficients;
+whoever loads them (Agama, or `CylSplinePotentialGPU`) derives them from the
+node values.
+
+Particles outside the grid (`R > rmax` or `|z| > zmax`) are left out of the
+sums, as in Agama: choose the grid to enclose the particles. There is no
+softening: a particle exactly on the ring of a node (same R and z) does not
+contribute to that node, in both codes. Particles of zero mass are ignored;
+negative masses are allowed. A massive particle at `R = z = 0` or exactly on a
+grid node of the z axis, a non-finite mass or position, and `mmax > 12`
+(where Agama switches to GSL's hypergeometric series) are errors.
+A grid of 3 nodes (`gridSizeR` or `gridSizez`) is an error in Agama (its grid
+routine cannot bracket the spacing) and here; 2 nodes or 4 and more work.
+
+**Agreement with Agama** on the same particles is at the level of rounding.
+For 1e5 particles (a disc with a bar) at `mmax=8` without symmetry on the
+default grid, the node values differ by at most 5e-14 of the m = 0 term at
+the same node (median 3e-16). That compares at full precision, with Agama's
+potential evaluated at the nodes; against the file Agama exports the
+difference is 5e-13, the 13 digits of the file. Forces at random points
+inside the grid, this fit in `PotentialGPU` against Agama's fit in Agama:
+at most 2e-11, median 1e-13. What is left is the order of the sums and of the
+multiplications. The grid nodes are those of Agama's C++ routine bit for bit
+(`agama.nonuniformGrid`, a separate Python implementation, is up to 4e-11
+away from both).
+
+For scale: Agama's approximation to the Legendre function, which both fits
+use, is accurate to 1.5e-8 (m = 0) to 8e-6 (m = 12), and the sampling noise
+of a fit is of order `N**-0.5`.
+
+`precision="float32"` changes the m != 0 coefficients by up to 5e-7 of their
+own value (1e-9 of the m = 0 term) and forces by up to 4e-7 (median 6e-10);
+the m = 0 term is unchanged.
+
+Beyond the grid the potential is an asymptote that the evaluator derives
+from the outermost node values, so it is not part of the fit: Agama derives
+the same one from this fit as from its own (forces to 3e-14), while
+`PotentialGPU` keeps non-axisymmetric terms there that Agama drops (see
+"Off the grid the GPU deliberately differs from Agama" above), whichever
+code fitted the coefficients.
+
+**Speed** (RTX 3080 Laptop, input in NumPy arrays, default 25 x 25 grid, best
+of 2 to 5 calls; Agama on the CPU with 16 threads, one call above 1e5
+particles):
+
+| Fit | Particles | Agama | GPU `float64` | GPU `float32` |
+|---|---|---|---|---|
+| `symmetry="a"`: 625 nodes, m = 0 only | 1e4 | 64 ms | 18 ms | same as `float64` |
+| | 1e5 | 0.72 s | 0.13 s | |
+| | 1e6 | 6.2 s | 1.3 s | |
+| | 4e6 | 18.5 s | 5.1 s | |
+| `mmax=6, symmetry="t"`: 625 nodes, 4 orders | 1e4 | 0.25 s | 41 ms | 22 ms |
+| | 1e5 | 2.7 s | 0.40 s | 0.16 s |
+| | 1e6 | 19.3 s | 3.9 s | 1.5 s |
+| | 4e6 | 72 s | 17.1 s | 6.3 s |
+| `mmax=8, symmetry="n"`: 1225 nodes, 9 orders (17 harmonics) | 1e4 | 1.15 s | 84 ms | 25 ms |
+| | 1e5 | 9.0 s | 0.79 s | 0.18 s |
+| | 1e6 | 73 s | 9.1 s | 1.9 s |
+| | 4e6 | 304 s | 36.5 s | 9.4 s |
+
+The time is the direct sum, proportional to particles x nodes x orders. At
+4e6 particles and `mmax=8` the 36.5 s are 0.11 s upload, 0.01 s choice of the
+grid, 0.03 s weights, 36.4 s node sums and under 1 ms on the host
+afterwards. A consumer GPU does double-precision arithmetic at a small
+fraction of its single-precision rate, which is why `float64` gains only 4
+to 14 times over 16 CPU threads here and `float32` 11 to 50 times; the m = 0
+term, always double, is most of what is left in `float32` mode. The machine
+was shared while these were measured: the same GPU fit ran in 0.52 s instead
+of 0.79 s (1e5 particles, `mmax=8`) in a quiet session, and Agama in 5.8 s
+instead of 9.0 s, so read the columns as ratios.
+
 ---
 
 ## Gotchas
@@ -1843,7 +1947,9 @@ smoothing parameter on the CPU.
   scanning `#m` blocks, so `phi` always comes from `#Phi` regardless of how
   many sections follow it. Older `#Phi`-only files (e.g. the 2021-era FIRE
   archives) still parse exactly as before, with `dphi_dR is None` and
-  `dphi_dz is None`.
+  `dphi_dz is None`. A CylSpline that Agama fits to particles is `#Phi`-only
+  as well (no derivatives are computed for it), and so is the result of
+  `fit_cylspline_gpu` unless `useDerivs=True`.
 
 - **The coef text format truncates float64.** `to_coef_string` writes
   `%.13g` (Multipole) / `%.14g` (CylSpline), so a value -> text -> value

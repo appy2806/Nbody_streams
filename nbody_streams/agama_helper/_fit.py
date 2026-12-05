@@ -223,7 +223,7 @@ def fit_potential(
         algorithms and parameters; the coefficient files have the same
         format and names and agree with Agama's far below the sampling noise
         of the fits (the CylSpline to rounding).  Requires CuPy; Agama is not
-        needed at all.
+        needed at all.  The GPU CylSpline fit stops at ``pole_l = 12``.
 
     Returns
     -------

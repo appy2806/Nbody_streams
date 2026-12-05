@@ -318,6 +318,20 @@ Agrees with Agama on the same particles to ~1e-9 of the l = 0 term (sampling noi
 
 ---
 
+## Fitting a CylSpline on the GPU - `fit_cylspline_gpu`
+
+`agama.Potential(type="CylSpline", particles=(pos, mass), ...)` with the sums over particles on the GPU; same algorithm, parameters and defaults (`mmax`, `symmetry`, `gridSizeR`, `gridSizez`, `rmin`, `rmax`, `zmin`, `zmax`), returned as a `CylSplineCoefs`.
+
+```python
+cc  = ah.fit_cylspline_gpu(pos, mass, mmax=8, symmetry="n")   # NumPy or CuPy input
+pot = ah.PotentialGPU(cc)                                     # or cc.materialize_potential()
+ah.fit_potential(snap, nsnap=90, rmax_sel=300.0, gpu=True)    # both fits inside fit_potential, no Agama needed
+```
+
+Agrees with Agama on the same particles to rounding (5e-14 of the m = 0 term at the grid nodes, forces to 2e-11). It is a direct sum over particles x nodes x orders: 1e6 particles at `mmax=8` without symmetry on the default grid take 9.1 s against 73 s for Agama on 16 threads (RTX 3080 Laptop), 1.9 s with `precision="float32"`, which changes the m != 0 terms by ~1e-9 of the m = 0 term. `mmax` up to 12. Details in `docs/agama_helper.md`.
+
+---
+
 ## Requirements
 
 Always required (CPU-only stack):
@@ -364,6 +378,8 @@ agama_helper/
   _fit.py                           <- BFE fitting from an N-body snapshot
   _fit_multipole.py                 <- fit_multipole_gpu: Agama's Multipole fit from particles, sums on the GPU
   _multipole_fit_kernel.cu          <- its CUDA kernel (basis-function and spherical-harmonic sums)
+  _fit_cylspline.py                 <- fit_cylspline_gpu: Agama's CylSpline fit from particles, sums on the GPU
+  _cylspline_fit_kernel.cu          <- its CUDA kernel (direct sum of ring potentials at the grid nodes)
   _fire.py                          <- FIRE-specific loaders, Evolving .ini generation, comoving-host centre acceleration
   tests/
     test_phase1_multipole.py        <- MultipolePotentialGPU correctness + benchmarks vs Agama CPU
@@ -375,6 +391,7 @@ agama_helper/
     test_comoving_host.py           <- FIRE rotation, centre splines, centre-acceleration table (CPU == GPU == .ini)
     test_orbit.py                   <- orbit(): kernel potential == .force(), steps == Agama's, accuracy, Evolving, rotating frame
     test_fit_multipole.py           <- fit_multipole_gpu against Agama's fit of the same particles
+    test_fit_cylspline.py           <- fit_cylspline_gpu against Agama's fit of the same particles
   tech_err.md                       <- architecture decisions and precision notes
 ```
 
