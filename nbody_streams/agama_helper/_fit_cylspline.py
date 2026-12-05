@@ -58,6 +58,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
@@ -88,7 +89,7 @@ _FIT_KERNEL_FILE = Path(__file__).parent / "_cylspline_fit_kernel.cu"
 _FIT_MODULES: dict = {}     # compiled kernels, by (single precision, derivatives)
 
 _MMAX_HYPERGEOM = 12        # largest |m| of Agama's approximations to Q_{m-1/2}
-_TARGET_THREADS = 1 << 16   # GPU threads of the node kernel, roughly
+_TARGET_THREADS = 1 << 17   # GPU threads of the node kernel, roughly
 _MAX_LANES = 1024           # GPU threads per node, at most
 _LAUNCH_WORK = 4.0e9        # (particle, node, image, order) terms per kernel launch, roughly
 
@@ -141,7 +142,9 @@ def _nonuniform_grid(nnodes: int, xmin: float, xmax: float) -> np.ndarray:
 
     Agama finds A with a root finder that stops at a relative accuracy of 1e-6,
     so the grid depends on where exactly it stops; the same finder runs here on
-    the same numbers (libm ``exp`` and ``log``, not NumPy's).
+    the same numbers (libm ``exp`` and ``log``, not NumPy's), and gives the
+    nodes of the C++ routine bit for bit.  ``agama.nonuniformGrid`` is a
+    separate Python implementation whose A differs by up to ~1e-11.
     """
     if nnodes < 2 or not xmin > 0 or not xmax > xmin:
         raise ValueError("createNonuniformGrid: invalid parameters")
@@ -246,18 +249,149 @@ def _legendre_tables() -> dict:
     return tables
 
 
+def _padd(a, b):
+    n = max(len(a), len(b))
+    return [(a[k] if k < len(a) else 0) + (b[k] if k < len(b) else 0) for k in range(n)]
+
+
+def _pmul(a, b):
+    out = [Fraction(0)] * (len(a) + len(b) - 1)
+    for k, ak in enumerate(a):
+        for l, bl in enumerate(b):
+            out[k + l] += ak * bl
+    return out
+
+
+def _peval(c, y):
+    v = Fraction(0)
+    for ck in reversed(c):
+        v = v * y + ck
+    return v
+
+
+def _real_roots(c) -> list:
+    """Real roots of a polynomial with exact coefficients (lowest order
+    first), polished by Newton steps in exact arithmetic."""
+    dc = [k * ck for k, ck in enumerate(c)][1:]
+    roots = []
+    for r in np.roots([float(ck) for ck in reversed(c)]):
+        if abs(r.imag) > 1e-9 * max(1.0, abs(r.real)):
+            continue
+        r = Fraction(float(r.real))
+        for _ in range(3):
+            r = (r - _peval(c, r) / _peval(dc, r)).limit_denominator(10 ** 40)
+        roots.append(r)
+    return roots
+
+
+def _deflate(c, r):
+    """c(y) / (y - r) for a root r of c (the remainder is dropped)."""
+    out = [Fraction(0)] * (len(c) - 1)
+    carry = Fraction(0)
+    for k in range(len(c) - 1, 0, -1):
+        carry = c[k] + carry * r
+        out[k - 1] = carry
+    return out
+
+
+def _rational_form(A, y_low: float):
+    """A continued fraction of ``hypergeom_m``,
+
+        F(x) = A0 + A1 / (x + A2 + A3 / (x + A4 + A5 / (x + A6 + A7 / (x + A8)))),
+
+    as ``N(y) (y - r + delta) / (D(y) (y - r))`` with polynomials in
+    y = 1 - x: twelve numbers, N[0..4], D[0..4] (lowest order first), r, delta.
+
+    This is the form that survives single precision.  The fraction itself does
+    not: its levels cancel (errors up to 1e-2 for m >= 8), while N and D have
+    no roots on the interval and are sums of a few terms of similar size.  Some
+    of the fractions hide a zero and a pole that nearly coincide just outside
+    the interval (m = 10: at y = 1.0149, 1.3e-7 apart); expanded polynomials
+    would lose there what the pair cancels, so such a pair is taken out of N
+    and D and kept as the factor ``(y - r + delta) / (y - r)``.  Without one,
+    r = -1 and delta = 0.  Coefficients come from exact rational arithmetic.
+    """
+    A = [Fraction(float(v)) for v in A]
+
+    def lin(k):                                   # x + A_k = (1 + A_k) - y
+        return [A[k] + 1, Fraction(-1)]
+
+    P1 = lin(8)
+    P2 = _padd(_pmul(lin(6), P1), [A[7]])
+    P3 = _padd(_pmul(lin(4), P2), [A[5] * v for v in P1])
+    P4 = _padd(_pmul(lin(2), P3), [A[3] * v for v in P2])
+    N = _padd([A[0] * v for v in P4], [A[1] * v for v in P3])
+    D = P4
+    r, delta = Fraction(-1), Fraction(0)
+    best = None
+    for rd in _real_roots(D):
+        distance = max(Fraction(y_low) - rd, rd - 1)          # from the interval [y_low, 1]
+        for rn in _real_roots(N):
+            if distance > 0 and abs(rn - rd) < distance / 1000:
+                if best is None or abs(rn - rd) / distance < best[0]:
+                    best = (abs(rn - rd) / distance, rn, rd)
+    if best is not None:
+        _, rn, rd = best
+        N, D = _deflate(N, rn) + [Fraction(0)], _deflate(D, rd) + [Fraction(0)]
+        r, delta = rd, rd - rn
+    scale = max(abs(v) for v in D)
+    return [float(v / scale) for v in N] + [float(v / scale) for v in D] + [float(r), float(delta)]
+
+
+_FROW = 35          # CFIT_FROW of the kernel
+
+
 @lru_cache(maxsize=1)
 def _single_tables() -> np.ndarray:
-    """The tables in the layout ``cfit_hypergeom_f`` reads: 29 floats per order."""
+    """The tables ``cfit_hypergeom_f`` reads, ``_FROW`` floats per order:
+    the two continued fractions as :func:`_rational_form` (12 + 12), the
+    logarithmic series (10) and the prefactor."""
     T = _legendre_tables()
-    out = np.empty((_MMAX_HYPERGEOM + 1, 29))
-    for k, name in enumerate(("HYPERGEOM_0", "HYPERGEOM_I")):
-        A = T[name].copy()
-        A[:, [2, 4, 6, 8]] += 1.0       # the fraction is evaluated in y = 1 - x
-        out[:, 9 * k:9 * k + 9] = A
-    out[:, 18:28] = T["HYPERGEOM_1"]
-    out[:, 28] = T["Q_PREFACTOR"]
+    out = np.empty((_MMAX_HYPERGEOM + 1, _FROW))
+    for m in range(_MMAX_HYPERGEOM + 1):
+        out[m, 0:12] = _rational_form(T["HYPERGEOM_0"][m], 1 - T["X_THRESHOLD0"][m])
+        out[m, 12:24] = _rational_form(T["HYPERGEOM_I"][m], 1 - T["X_THRESHOLD1"][m])
+    out[:, 24:34] = T["HYPERGEOM_1"]
+    out[:, 34] = T["Q_PREFACTOR"]
     return out.astype(np.float32)
+
+
+def _hypergeom_single(m: int, x: np.ndarray, deriv: bool = False):
+    """``cfit_hypergeom_f`` of the kernel in NumPy: F_m(x) in single precision
+    (the branch and y = 1 - x from double precision), and dF_m/dx if asked."""
+    T, S = _legendre_tables(), _single_tables()[m]
+    f = np.float32
+    x = np.asarray(x, dtype=float)
+    y = (1 - x).astype(f)
+    F = np.empty(x.shape, f)
+    dF = np.empty(x.shape, f) if deriv else None
+    near = ~(x < T["X_THRESHOLD1"][m])
+    for A, sel in ((S[0:12], ~near & (x < T["X_THRESHOLD0"][m])),
+                   (S[12:24], ~near & ~(x < T["X_THRESHOLD0"][m]))):
+        ys = y[sel]
+        N = A[0] + ys * (A[1] + ys * (A[2] + ys * (A[3] + ys * A[4])))
+        D = A[5] + ys * (A[6] + ys * (A[7] + ys * (A[8] + ys * A[9])))
+        yr = ys - A[10]
+        yd = yr + A[11]
+        q = f(1) / (D * yr)
+        F[sel] = N * yd * q
+        if deriv:
+            dN = A[1] + ys * (f(2) * A[2] + ys * (f(3) * A[3] + ys * (f(4) * A[4])))
+            dD = A[6] + ys * (f(2) * A[7] + ys * (f(3) * A[8] + ys * (f(4) * A[9])))
+            dF[sel] = ((N * dD - dN * D) * yd + N * D * (A[11] / yr)) * (q / D)
+    A = S[24:34]
+    with np.errstate(all="ignore"):
+        ys = y[near]
+        y2 = ys * ys
+        z = np.log(ys)
+        F[near] = (A[0] + A[1] * z + (A[2] + A[3] * z) * ys
+                   + (A[4] + A[5] * z + (A[6] + A[7] * z) * ys + (A[8] + A[9] * z) * y2) * y2)
+        if deriv:
+            dF[near] = (-A[1] / ys - (A[2] + A[3] + A[3] * z)
+                        - (f(2) * A[4] + A[5] + f(2) * A[5] * z) * ys
+                        - (f(3) * A[6] + A[7] + f(3) * A[7] * z
+                           + (f(4) * A[8] + A[9] + f(4) * A[9] * z) * ys) * y2)
+    return (F, dF) if deriv else F
 
 
 def _hypergeom_m(m: int, x: np.ndarray, deriv: bool = False):

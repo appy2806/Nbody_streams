@@ -51,9 +51,9 @@
  * the geometry (u, x, y = 1 - x, the choice of branch) and the m = 0 term stay
  * in double, the functions F_m with m >= 1 and the products with the particle
  * weights are single, added up in single over CFIT_BLOCK particles at a time
- * and in double beyond that.  The continued fractions are then evaluated in
- * the variable y (x + A_k = (1 + A_k) - y), which keeps their denominators
- * accurate where x is close to 1.
+ * and in double beyond that.  The continued fractions are then evaluated as
+ * the rational functions of y = 1 - x that they are (see cfit_hypergeom_f):
+ * level by level they would lose most of the digits of a float.
  *
  * -DCFIT_DERIVS adds dPhi/dR and dPhi/dz (three sums per harmonic instead of
  * one), as computePotentialCoefsFromParticles does with useDerivs = true.
@@ -79,7 +79,7 @@ typedef float real;
 typedef double real;
 #endif
 
-#define CFIT_PI 3.14159265358979323846
+#define CFIT_1_PI 0.31830988618379067154     /* 1 / pi */
 
 // ---------------------------------------------------------------------------
 // tables of math_specfunc.cpp
@@ -265,15 +265,22 @@ static __device__ __forceinline__ double cfit_hypergeom(const int m, const doubl
 #ifdef CFIT_SINGLE
 /*
  * The same function in single precision, from the tables the host prepares
- * (CFIT_FROW floats per order m):
- *     [0..8]    HYPERGEOM_0[m] with A2, A4, A6, A8 replaced by 1 + A_k
- *     [9..17]   HYPERGEOM_I[m], likewise
- *     [18..27]  HYPERGEOM_1[m]
- *     [28]      Q_PREFACTOR[m]
+ * (_single_tables of _fit_cylspline.py; CFIT_FROW floats per order m):
+ *     [0..11]   HYPERGEOM_0[m] as a rational function of y = 1 - x:
+ *               N[0..4], D[0..4] (lowest order first), r, delta, with
+ *               F = N(y) (y - r + delta) / (D(y) (y - r))
+ *     [12..23]  HYPERGEOM_I[m], likewise
+ *     [24..33]  HYPERGEOM_1[m]
+ *     [34]      Q_PREFACTOR[m]
+ * The continued fraction itself loses up to five of the seven digits of a
+ * float for m >= 4 (its levels cancel); the rational function is the same
+ * function and keeps them all.  (y - r + delta) / (y - r) is a zero and a
+ * pole of the fraction that nearly cancel just outside the interval; it is 1
+ * (r = -1, delta = 0) for most orders.
  * `branch` (0, 1, 2 as listed at the top of the file) was chosen in double;
  * y = 1 - x was formed in double, ly = ln(y) is only read for branch 2.
  */
-#define CFIT_FROW 29
+#define CFIT_FROW 35
 
 static __device__ __forceinline__ float cfit_hypergeom_f(
     const float* __restrict__ T, const int branch, const float y, const float ly
@@ -283,18 +290,19 @@ static __device__ __forceinline__ float cfit_hypergeom_f(
     )
 {
     if (branch < 2) {
-        const float* A = T + 9 * branch;
-        const float xA8 = A[8] - y;
-        const float xA6 = A[6] - y + A[7] / xA8;
-        const float xA4 = A[4] - y + A[5] / xA6;
-        const float xA2 = A[2] - y + A[3] / xA4;
+        const float* A = T + 12 * branch;
+        const float N = A[0] + y * (A[1] + y * (A[2] + y * (A[3] + y * A[4])));
+        const float D = A[5] + y * (A[6] + y * (A[7] + y * (A[8] + y * A[9])));
+        const float yr = y - A[10], yd = yr + A[11];
+        const float q = 1.0f / (D * yr);
 #ifdef CFIT_DERIVS
-        *deriv = -A[1] / (xA2 * xA2) * (1 - A[3] / (xA4 * xA4) *
-            (1 - A[5] / (xA6 * xA6) * (1 - A[7] / (xA8 * xA8))));
+        const float dN = A[1] + y * (2 * A[2] + y * (3 * A[3] + y * (4 * A[4])));
+        const float dD = A[6] + y * (2 * A[7] + y * (3 * A[8] + y * (4 * A[9])));
+        *deriv = ((N * dD - dN * D) * yd + N * D * (A[11] / yr)) * (q / D);     // dF/dx = -dF/dy
 #endif
-        return A[0] + A[1] / xA2;
+        return N * yd * q;
     }
-    const float* A = T + 18;
+    const float* A = T + 24;
     const float y2 = y * y, z = ly;
 #ifdef CFIT_DERIVS
     *deriv = -A[1] / y - (A[2] + A[3] + A[3] * z) - (2 * A[4] + A[5] + 2 * A[5] * z) * y -
@@ -470,8 +478,9 @@ extern "C" __global__ void cfit_nodes(
             const double RR0 = R * R0;
             const double u  = t2 / (2 * RR0);
             const double x  = 1 / (u * u);
-            const double iu = 1 / u;
-            const double base = 1 / (CFIT_PI * sqrt(RR0 * u));  // sq / sqrt(u), sq = 1 / (pi sqrt(R R0))
+            const double iu = x * u;                            // 1 / u
+            // sq / sqrt(u), with sq = 1 / (pi sqrt(R R0)) of computePotentialHarmonicAtPoint
+            const double base = CFIT_1_PI * rsqrt(RR0 * u);
 #ifdef CFIT_DERIVS
             // dPhi/dR:  dQ / R - (Q / 2 + u dQ) / R0 = dQ (1 / R - u / R0) - Q / (2 R0)
             const double cR = 1 / R - u * iR0;
@@ -510,7 +519,7 @@ extern "C" __global__ void cfit_nodes(
                 for (; mm < m; mm++) ium *= iuf;
                 const float* T = ftab + CFIT_FROW * m;
                 const int branch = x < CFIT_X_THRESHOLD1[m] ? (x < CFIT_X_THRESHOLD0[m] ? 0 : 1) : 2;
-                const float pre = T[28] * ium * basef;
+                const float pre = T[CFIT_FROW - 1] * ium * basef;
 #ifdef CFIT_DERIVS
                 float dF;
                 const float g  = pre * cfit_hypergeom_f(T, branch, y, ly, &dF);
