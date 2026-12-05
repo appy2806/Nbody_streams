@@ -603,11 +603,14 @@ multipole_force_kernel_f32(const double* __restrict__ pos,
 //  -> force derivatives = −H = [dFx/dx, dFy/dy, dFz/dz, dFx/dy, dFy/dz, dFz/dx]
 // ---------------------------------------------------------------------------
 
-extern "C" __global__ __launch_bounds__(256, 2) void
-multipole_hess_kernel(
-    const double* __restrict__ x,
-    const double* __restrict__ y,
-    const double* __restrict__ z,
+// Potential, gradient and Hessian at one point.  The Hessian is assembled by
+// the chain rule in (ln r, theta, phi), whose terms in 1/sin(theta) and
+// 1/sin^2(theta) cancel towards the z axis: it loses digits as
+// eps / sin^2(theta) and is not defined on the axis itself.  The kernel
+// below does not use it there (see MULT_POLE).
+__device__ __noinline__ void
+multipole_hess_point(
+    double px, double py, double pz,
     const double* __restrict__ poly,
     double logr_min, double dlogr, double inv_dlogr,
     int n_intervals, int n_lm, int lmax,
@@ -615,23 +618,16 @@ multipole_hess_kernel(
     const int* __restrict__ lm_m,
     int log_scaling, double invPhi0,
     const double* __restrict__ asym,
-    double* __restrict__ phi_out,
-    double* __restrict__ grad_out,
-    double* __restrict__ hess_out,
-    int N)
+    double* phi_o, double* grad_o, double* hess_o)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= N) return;
-
-    double px = x[tid], py = y[tid], pz = z[tid];
     double r2   = px*px + py*py + pz*pz;
     double r    = sqrt(r2);
     double Rcyl = sqrt(px*px + py*py);
 
     if (r < 1.0e-300) {
-        phi_out[tid] = MUL0 * asym[3] * PREFACT[0];
-        for (int i=0;i<3;i++) grad_out[3*tid+i]=0.;
-        for (int i=0;i<6;i++) hess_out[6*tid+i]=0.;
+        *phi_o = MUL0 * asym[3] * PREFACT[0];
+        for (int i=0;i<3;i++) grad_o[i]=0.;
+        for (int i=0;i<6;i++) hess_o[i]=0.;
         return;
     }
 
@@ -823,7 +819,7 @@ multipole_hess_kernel(
         { double _t = cm*cph - sm*sph; sm = sm*cph + cm*sph; cm = _t; }
     }
 
-    phi_out[tid] = Phi;
+    *phi_o = Phi;
 
     // Cartesian gradient (pole-safe: uses dPhi_dph_os = dPhi/dphi / sin_theta)
     double inv_r  = 1.0/r, inv_r2 = inv_r*inv_r;
@@ -836,9 +832,9 @@ multipole_hess_kernel(
     double dth_dy= cos_theta*sin_phi*inv_r;
     double dth_dz=-sin_theta*inv_r;
     // Pole-safe gradient: dPhi/dphi * dphi/dx = (dPhi_dph/sin_theta) * (-sin_phi/r)
-    grad_out[3*tid+0]=dPhi_dlr*dlr_dx+dPhi_dth*dth_dx+dPhi_dph_os*(-sin_phi*inv_r);
-    grad_out[3*tid+1]=dPhi_dlr*dlr_dy+dPhi_dth*dth_dy+dPhi_dph_os*(cos_phi*inv_r);
-    grad_out[3*tid+2]=dPhi_dlr*dlr_dz+dPhi_dth*dth_dz;
+    grad_o[0]=dPhi_dlr*dlr_dx+dPhi_dth*dth_dx+dPhi_dph_os*(-sin_phi*inv_r);
+    grad_o[1]=dPhi_dlr*dlr_dy+dPhi_dth*dth_dy+dPhi_dph_os*(cos_phi*inv_r);
+    grad_o[2]=dPhi_dlr*dlr_dz+dPhi_dth*dth_dz;
 
     // Cartesian Hessian --- full chain rule
     // (uses standard inv_R formulation; at exact pole, phi-dependent terms -> 0)
@@ -903,7 +899,7 @@ multipole_hess_kernel(
 
     for (int p=0;p<6;p++) {
         int i=ii[p], j=jj[p], q=can[p];
-        hess_out[6*tid+p] =
+        hess_o[p] =
             d2Phi_dlr2    *dlr[i]*dlr[j]
           + d2Phi_dlr_dth *(dlr[i]*dth[j]+dlr[j]*dth[i])
           + d2Phi_dlr_dph *(dlr[i]*dph[j]+dlr[j]*dph[i])
@@ -912,6 +908,66 @@ multipole_hess_kernel(
           + d2Phi_dph2    *dph[i]*dph[j]
           + dPhi_dlr*d2lr[q] + dPhi_dth*d2th[q] + dPhi_dph*d2ph[q];
     }
+}
+
+
+// Within MULT_POLE radians of the z axis the Hessian is taken from four
+// points at that angle, (+-d, 0, z) and (0, +-d, z) with d = MULT_POLE r:
+// their mean, plus their differences times the offset of the point from the
+// axis.  The harmonic sum is smooth across the axis, so this is the Hessian
+// to ~(MULT_POLE lmax)^2 (6e-8 for lmax = 8), where the chain rule at the
+// point itself would lose all digits within ~1e-7 rad (and gave a 20 % wrong
+// Hessian on the axis, where its theta derivatives were dropped).  At
+// MULT_POLE the two agree to ~1e-8.  Potential and gradient are those of the
+// point itself.
+#define MULT_POLE 3.0e-5
+
+extern "C" __global__ __launch_bounds__(256, 2) void
+multipole_hess_kernel(
+    const double* __restrict__ x,
+    const double* __restrict__ y,
+    const double* __restrict__ z,
+    const double* __restrict__ poly,
+    double logr_min, double dlogr, double inv_dlogr,
+    int n_intervals, int n_lm, int lmax,
+    const int* __restrict__ lm_l,
+    const int* __restrict__ lm_m,
+    int log_scaling, double invPhi0,
+    const double* __restrict__ asym,
+    double* __restrict__ phi_out,
+    double* __restrict__ grad_out,
+    double* __restrict__ hess_out,
+    int N)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= N) return;
+
+    const double px = x[tid], py = y[tid], pz = z[tid];
+    double phi, grad[3], hess[6];
+#define HESS_AT(X, Y, P, G, H)                                                       \
+    multipole_hess_point((X), (Y), pz, poly, logr_min, dlogr, inv_dlogr,             \
+                         n_intervals, n_lm, lmax, lm_l, lm_m, log_scaling, invPhi0,  \
+                         asym, (P), (G), (H))
+    HESS_AT(px, py, &phi, grad, hess);
+
+    const double r = sqrt(px*px + py*py + pz*pz);
+    const double d = MULT_POLE * r;
+    if (r >= 1.0e-300 && px*px + py*py < d*d) {
+        double hxp[6], hxm[6], hyp[6], hym[6], p_, g_[3];
+        HESS_AT( d, 0.0, &p_, g_, hxp);
+        HESS_AT(-d, 0.0, &p_, g_, hxm);
+        HESS_AT(0.0,  d, &p_, g_, hyp);
+        HESS_AT(0.0, -d, &p_, g_, hym);
+        const double ax = 0.5 * px / d, ay = 0.5 * py / d;
+        for (int p = 0; p < 6; p++)
+            hess[p] = 0.25 * (hxp[p] + hxm[p] + hyp[p] + hym[p])
+                    + ax * (hxp[p] - hxm[p]) + ay * (hyp[p] - hym[p]);
+    }
+#undef HESS_AT
+
+    phi_out[tid] = phi;
+    for (int i = 0; i < 3; i++) grad_out[3*tid + i] = grad[i];
+    for (int p = 0; p < 6; p++) hess_out[6*tid + p] = hess[p];
 }
 
 

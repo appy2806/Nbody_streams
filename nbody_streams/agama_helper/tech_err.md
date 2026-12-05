@@ -17,7 +17,7 @@ An earlier version of this note put the l>0 difference down to cancellation in t
 
 **Hessian**: self-consistent with GPU's own force to ~1e-8 (FD truncation limited).
 
-**Disk composite** (DiskAnsatz + Multipole lmax=32): ~5e-5 on phi, ~3e-3 on force vs Agama CPU — inherent to the composite approximation, not a numerical error.
+**Disk composite** (DiskAnsatz + Multipole lmax=32): phi 6e-9 typical / 1e-6 max, force 1e-6 typical / 2e-5 max vs Agama CPU (re-measured 2026-12 at 0.1-150 kpc; the Multipole part is lmax > 2, so the two interpolate differently on the grid).
 
 ---
 
@@ -29,6 +29,7 @@ An earlier version of this note put the l>0 difference down to cancellation in t
 - **lmax limit**: 32 (PREFACT/COEF tables have 33 entries; Python raises ValueError if exceeded).
 - **lm sort order**: lm pairs sorted by `(|m|, l, cos-before-sin)` in Python before upload. Kernels assume this order for the on-the-fly recurrence.
 - **d2Plm** (hessian kernel): computed from Legendre ODE: `d²P/dθ² = -cot(θ)·dP/dθ - [l(l+1) - m²/sin²(θ)]·P`. Near-pole guard: `sin_theta < 1e-10 → d2Plm = 0`.
+- **Hessian near the z axis**: the Cartesian Hessian assembled from (ln r, θ, φ) derivatives loses digits as `eps / sin²θ` and has no limit on the axis from that formula (the guard above gave 15-20 % errors on the axis and any factor within ~1e-7 rad of it, until 2026-12). `multipole_hess_kernel` is now a wrapper around `multipole_hess_point` (not inlined): for `R < MULT_POLE * r` (`MULT_POLE = 3e-5`) it evaluates the Hessian at `(±d, 0, z)` and `(0, ±d, z)`, `d = MULT_POLE * r`, and returns their mean plus the linear correction `x/(2d) (H(+d,0) - H(-d,0)) + y/(2d) (H(0,+d) - H(0,-d))`. `MULT_POLE` trades the rounding of the chain rule at that angle against the O(MULT_POLE²) truncation of the linear correction. Measured against central differences of the GPU force: ~2e-9 at every offset from 0 to 1e-2 r, on the grid, inside the first node and beyond the last. Potential and force at such points come from the point itself. The density kernel never used this route.
 
 ### Beyond the grid
 Inside the first node and outside the last, every harmonic continues as  
