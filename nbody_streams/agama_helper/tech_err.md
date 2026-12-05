@@ -38,8 +38,11 @@ The same fit gives `invPhi0 = 1/Phi(0)`, the constant of the l=0 log-scaling.
 In the force/potential kernels the power-law case is a separate, not inlined instance (`multipole_eval_beyond`) so the spline loop is unchanged by it.
 
 ### Non-uniform grid resampling
-Only triggered when max log-r spacing error > 0.1%. FIRE files skip this path.  
-Uses `CubicHermiteSpline` to `max(nR, 1000)` log-uniform points (preserves King tidal cutoff).
+Only triggered when max log-r spacing error > 0.1% (Agama's King export: nodes a factor 2-4 apart in the core, 1% apart at the truncation radius). FIRE files skip this path.  
+The kernels need a log-uniform grid (O(1) interval lookup), so the spline is tabulated on one, in this order:
+scale (`log(invPhi0 - 1/Phi_0)`, harmonics over `Phi_0`) and solve Agama's quintic spline (`_solve_quintic_d2`, which takes any spacing) **on the original grid**, then evaluate that spline and its first two derivatives at `_resample_size(nR)` equally spaced `log r` (`_resample_quintic`): 128 per original node, at least 1000, at most 8192 (but never fewer than 4 per node).  
+A fine interval inside one original interval reproduces Agama's quintic to rounding; one that contains an original node differs by `(h/H)^4` in the value, `^3` in the force, `^2` in the force derivative.  Measured against Agama for King W0 = 1-9, trunc = 0.5-2: force 1e-8 or less (the largest values are inside the first node), potential 1e-11, force derivative 2e-7 or less.  
+Until 2026-12 this step interpolated the *unscaled* Phi with a cubic Hermite spline through the original nodes before the quintic was built: force errors of 1e-3 to 1e-2 inside the King scale radius (`tests/test_multipole_nonuniform.py`).
 
 ### Performance
 No radius sorting (`_SORT_THRESHOLD = 999_999_999`): L40 96 MB L2 holds any realistic poly array; argsort+scatter costs more than it saves.  

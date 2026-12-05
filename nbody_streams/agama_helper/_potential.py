@@ -48,7 +48,6 @@ import warnings
 from bisect import bisect_right
 from pathlib import Path
 from typing import Tuple, Union
-from scipy.interpolate import CubicHermiteSpline
 
 import numpy as np
 
@@ -404,6 +403,75 @@ def _solve_quintic_d2(logr: np.ndarray,
     return solve_banded((1, 1), ab, rhs)    # (nR, n_lm)
 
 
+#: Fine log-uniform nodes per node of a non-uniform grid, and the least and
+#: the largest number of them (a grid of more than _RESAMPLE_MAX_NODES / 4
+#: nodes still gets four per node).
+_RESAMPLE_PER_NODE = 128
+_RESAMPLE_MIN_NODES = 1000
+_RESAMPLE_MAX_NODES = 8192
+
+
+def _resample_size(n: int) -> int:
+    """Number of fine log-uniform nodes for a non-uniform grid of ``n`` nodes."""
+    return max(min(max(_RESAMPLE_MIN_NODES, _RESAMPLE_PER_NODE * n),
+                   _RESAMPLE_MAX_NODES), 4 * n)
+
+
+def _resample_quintic(logr: np.ndarray, f: np.ndarray, df: np.ndarray,
+                      d2f: np.ndarray, n_new: int | None = None):
+    """
+    Tabulate a quintic spline given on a non-uniform grid on a uniform one.
+
+    The spline is the one ``_solve_quintic_d2`` completes: on every interval
+    the quintic through the values, first and second derivatives at its two
+    ends (Agama's ``QuinticSpline``).  Its value and first two derivatives are
+    evaluated exactly at ``n_new`` equally spaced points from ``logr[0]`` to
+    ``logr[-1]``; the quintics through *those* are what the kernels evaluate.
+    A fine interval that lies inside one interval of the original grid
+    reproduces the spline to rounding.  One that contains an original node
+    cannot (the fourth derivative jumps there), and differs from it by
+    ~(h/H)^4 of the function, ~(h/H)^3 of its first and ~(h/H)^2 of its
+    second derivative, with ``h``, ``H`` the fine and the original spacing.
+    Measured on Agama's King models (27-49 nodes, crowded at the truncation
+    radius) at the default density: 1e-8 or less of the force, 2e-7 or less
+    of its derivatives.
+
+    Parameters
+    ----------
+    logr : (n,) increasing nodes
+    f, df, d2f : (n, n_lm) values and derivatives with respect to ``logr``
+    n_new : number of fine nodes; default ``_resample_size(n)``
+
+    Returns
+    -------
+    logr_new (n_new,), f_new, df_new, d2f_new (n_new, n_lm)
+    """
+    n = len(logr)
+    if n_new is None:
+        n_new = _resample_size(n)
+    x = np.linspace(logr[0], logr[-1], n_new)
+    i = np.clip(np.searchsorted(logr, x, side="right") - 1, 0, n - 2)
+    H = (logr[i + 1] - logr[i])[:, None]
+    s = (x - logr[i])[:, None] / H
+
+    f0, f1 = f[i], f[i + 1]
+    m0, m1 = df[i] * H, df[i + 1] * H
+    q0, q1 = d2f[i] * (H * H), d2f[i + 1] * (H * H)
+    dfv = f1 - f0
+    a1, a2 = m0, 0.5 * q0
+    a3 = 10.0 * dfv - 6.0 * m0 - 4.0 * m1 - 1.5 * q0 + 0.5 * q1
+    a4 = -15.0 * dfv + 8.0 * m0 + 7.0 * m1 + 1.5 * q0 - q1
+    a5 = 6.0 * dfv - 3.0 * m0 - 3.0 * m1 + 0.5 * (q1 - q0)
+
+    f_new   = f0 + s * (a1 + s * (a2 + s * (a3 + s * (a4 + s * a5))))
+    df_new  = (a1 + s * (2.0 * a2 + s * (3.0 * a3 + s * (4.0 * a4 + s * 5.0 * a5)))) / H
+    d2f_new = (2.0 * a2 + s * (6.0 * a3 + s * (12.0 * a4 + s * 20.0 * a5))) / (H * H)
+    # the two ends are nodes of both grids
+    f_new[0], df_new[0], d2f_new[0] = f[0], df[0], d2f[0]
+    f_new[-1], df_new[-1], d2f_new[-1] = f[-1], df[-1], d2f[-1]
+    return x, f_new, df_new, d2f_new
+
+
 # ---------------------------------------------------------------------------
 # CPU preprocessing: MultipoleCoefs -> GPU-ready arrays
 # ---------------------------------------------------------------------------
@@ -472,38 +540,19 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
     # given (as in Agama), not by a resampled one.
     r_nodes, phi_nodes, dphi_dr_nodes = r_grid, phi, dphi_dr
 
-    if max_err > 1e-3:
-        # Non-log-uniform grid (e.g. King tidal cutoff causes clustered spacing).
-        # GPU O(1) interval lookup and poly building both require log-uniform grids.
-        # Use at least 1000 points so the clustered boundary region (e.g. tidal cutoff)
-        # has enough intervals to represent the sharp density drop accurately.
-        nR_resamp      = max(nR, 1000)
-        logr_new       = np.linspace(logr[0], logr[-1], nR_resamp)
-        r_new          = np.exp(logr_new)
-
-        spl = CubicHermiteSpline(logr, phi, dphi_dlogr)
-        phi_new        = spl(logr_new)
-        dphi_dlogr_new = spl(logr_new, 1)
-
-        phi         = phi_new
-        dphi_dlogr  = dphi_dlogr_new
-        r_grid      = r_new
-        logr        = logr_new
-        nR          = nR_resamp
-        dlogr_v     = np.diff(logr)
-        dlogr       = float(dlogr_v.mean())
-        max_err     = float(np.max(np.abs(dlogr_v - dlogr)) / dlogr)
-    elif max_err > 1e-6:
+    # A grid that is not log-uniform (Agama's King and other models built from
+    # a tabulated profile: nodes a factor ~4 apart at the centre, crowded at the
+    # truncation radius) is handled further down: Agama's spline is built on
+    # the grid as given and then tabulated on a fine log-uniform one, which is
+    # what the kernels' O(1) interval lookup needs.
+    resample = max_err > 1e-3
+    if not resample and max_err > 1e-6:
         warnings.warn(
             f"Radial grid is not perfectly log-uniform "
             f"(max relative spacing error = {max_err:.2e}). "
             "O(1) grid lookup may be slightly inaccurate.",
             stacklevel=3,
         )
-
-    logr_min    = float(logr[0])
-    inv_dlogr   = 1.0 / dlogr
-    n_intervals = nR - 1
 
     lm_l = np.array([l for l, m in coefs.lm_labels], dtype=np.int32)
     lm_m = np.array([m for l, m in coefs.lm_labels], dtype=np.int32)
@@ -572,6 +621,17 @@ def _build_multipole_data(coefs, prune_threshold: float = 1e-16) -> dict:
     # Quintic spline: solve for second derivatives on the (scaled) grid
     # ------------------------------------------------------------------
     d2phi_sc = _solve_quintic_d2(logr, phi_sc, dphi_dlogr_sc)   # (nR, n_lm)
+
+    if resample:
+        logr, phi_sc, dphi_dlogr_sc, d2phi_sc = _resample_quintic(
+            logr, phi_sc, dphi_dlogr_sc, d2phi_sc)
+        r_grid = np.exp(logr)
+        nR     = len(logr)
+        dlogr  = float(np.diff(logr).mean())
+
+    logr_min    = float(logr[0])
+    inv_dlogr   = 1.0 / dlogr
+    n_intervals = nR - 1
 
     # ------------------------------------------------------------------
     # Build 6-coefficient Horner polynomials per (lm, interval)

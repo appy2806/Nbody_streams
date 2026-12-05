@@ -24,7 +24,7 @@ Quintic C2 splines with Agama log-scaling (replicates `MultipoleInterp1d` from A
 
 - lmax up to 32. PREFACT[33] ,  COEF[33]  in kernel; Python raises if exceeded.
 - Beyond the grid every harmonic continues as a power law, inside the first node and outside the last (Agama's `PowerLawMultipole`; all four kernels)
-- Non-uniform radial grid: auto-resampled to log-uniform via `CubicHermiteSpline` when max spacing error > 0.1%
+- Non-uniform radial grid (e.g. Agama's King export): Agama's quintic spline is built on the original nodes and tabulated on a fine log-uniform grid when max spacing error > 0.1% (force within 1e-8 of Agama)
 
 ### CylSpl BFE - `CylSplinePotentialGPU`
 
