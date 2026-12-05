@@ -466,8 +466,12 @@ _DEHNEN = _make_kernels(
               'T ra = r + a;\n',
     # 1 - (r/(r+a))^e written as -expm1(-e ln(1 + a/r)): no cancellation at r >> a
     phi='out[i] = (GM / a) * expm1(-e * log1p(a / r)) / e;',
-    # dPhi/dr = GM r^(1-g) (r+a)^(g-3)
-    force='T c = GM * pow(r, T(1) - g) * pow(ra, g - T(3)) / r; SPH_FORCE(c)',
+    # dPhi/dr = GM r^(1-g) (r+a)^(g-3).  At the centre itself the force is
+    # zero by symmetry (as in Agama); for g > 1 the factor c overflows there
+    # and c * 0 would be NaN.
+    force='T c = GM * pow(r, T(1) - g) * pow(ra, g - T(3)) / r;\n'
+          '    if (x == T(0) && y == T(0) && z == T(0)) c = T(0);\n'
+          '    SPH_FORCE(c)',
     deriv='''
     T d1 = GM * pow(r, T(1) - g) * pow(ra, g - T(3));
     T d2 = d1 * ((T(1) - g) / r + (g - T(3)) / ra);
