@@ -515,7 +515,7 @@ def _create_perturber_potential(
                 [t_on + eps,   1.0, 1.0],
             ]
 
-        if t_off >= time_end:
+        if t_off + 2 * eps >= time_end:
             # Turn-off is at or beyond sim end — mass stays on until the end
             rows.append([time_end, 1.0, 1.0])
         else:
