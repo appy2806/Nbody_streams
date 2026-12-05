@@ -433,7 +433,8 @@ class TestDiskGPUAccuracy:
 class TestKingGPUAccuracy:
     """
     King is exported as a spherical (lmax=0) Multipole BFE by Agama.
-    Agreement vs Agama CPU is ~1e-5 inside the tidal radius.
+    Agreement vs Agama CPU is ~1e-11 (potential) and 1e-8 (force) or better;
+    test_multipole_nonuniform.py covers the whole radial range.
     Test points must stay within the tidal radius (~2*scaleRadius for trunc=2).
     """
 
@@ -458,7 +459,7 @@ class TestKingGPUAccuracy:
         phi_gpu = cp.asnumpy(gpu.potential(cp.asarray(xyz)))
         phi_cpu = cpu.potential(xyz)
         rel = _rel_phi(phi_gpu, phi_cpu)
-        assert rel < 1e-3, f"King phi rel err {rel:.2e} > 1e-3"
+        assert rel < 1e-9, f"King phi rel err {rel:.2e} > 1e-9"
 
     def test_force_accuracy_inside_tidal_radius(self, pots):
         gpu, cpu = pots
@@ -468,7 +469,7 @@ class TestKingGPUAccuracy:
 
         f_gpu = cp.asnumpy(gpu.force(cp.asarray(xyz)))
         f_cpu = cpu.force(xyz)
-        assert _rel_force(f_gpu, f_cpu) < 1e-2
+        assert _rel_force(f_gpu, f_cpu) < 1e-7
 
 
 # ===========================================================================

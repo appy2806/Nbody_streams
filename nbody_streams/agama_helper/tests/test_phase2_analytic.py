@@ -82,7 +82,7 @@ def _time_fn(fn, warmup=5, reps=20, is_gpu=True):
 # Tolerances: (phi_tol, f_tol, hess_tol)
 _TOL_A  = (1e-4, 1e-4, 1e-3)   # Category A — direct GPU kernels (typically 1e-15)
 _TOL_B  = (1e-4, 1e-4, 1e-3)   # Category B — Multipole-routed smooth potentials
-_TOL_BK = (1e-3, 1e-3, 0.1)    # King — lmax=0 truncated profile; Hessian limited
+_TOL_BK = (1e-9, 1e-7, 1e-5)   # King — non-uniform grid, tabulated on a fine one
 
 MODELS = [
     # ------------------------------------------------------------------
@@ -176,7 +176,7 @@ MODELS = [
     # ------------------------------------------------------------------
 
     # King: scaleRadius=0.01 kpc → test points must be within tidal radius.
-    # lmax=0 (spherical); Hessian limited (~3%) for truncated profile near tidal edge.
+    # lmax=0 (spherical), on Agama's non-uniform King grid (test_multipole_nonuniform.py).
     ("King",
      lambda: PotentialGPU(type='King', mass=1e5, scaleRadius=0.01, W0=7.0, trunc=2.0),
      dict(type='King', mass=1e5, scaleRadius=0.01, W0=7.0, trunc=2.0),
