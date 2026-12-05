@@ -38,7 +38,6 @@
   "76": "vec<4,float>",
   "77": "plot_density",
   "80": "Writers and materialization",
-  "81": "run_nbody_gpu",
   "83": "GPU potential evaluation (PotentialGPU)",
   "84": "FIRE helpers",
   "85": "Dynamical friction",
