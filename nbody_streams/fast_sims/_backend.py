@@ -7,7 +7,11 @@ the few operations collected here, and run on either backend:
   code path; results unchanged).
 * :class:`_GPUBackend`: :func:`~nbody_streams.agama_helper.PotentialGPU` and
   :func:`nbody_streams.orbit`.  Nothing but the progenitor profile tables
-  (King, cut-off Spheroid) goes through Agama.
+  (King, cut-off Spheroid) goes through Agama.  The single orbits of a
+  stream (its progenitor, a perturber) are integrated in the same
+  ``PotentialGPU`` on one CPU thread, by the host build of the orbit kernel
+  (``agama_helper._orbit_host``): on a GPU thread such an orbit takes
+  seconds in an expensive host.
 
 The backend follows from the host potential: an ``agama.Potential`` host runs
 on the CPU and a ``PotentialGPU`` host on the GPU.
@@ -16,6 +20,8 @@ Private: not part of the public API.
 """
 from __future__ import annotations
 
+import os
+import warnings
 from typing import Any
 
 import numpy as np
@@ -32,6 +38,11 @@ from ._common import (
 
 # Agama's G for (Msun, kpc, km/s); the GPU backend must not need Agama for it.
 _G_KPC_KMS_MSUN = 4.30091727067736e-06
+
+# The GPU backend integrates single orbits on the CPU when the host build of
+# the orbit kernel is available.  False (or NBODY_STREAMS_CPU_ORBITS=0 in the
+# environment) keeps them on the GPU.
+_CPU_ORBITS = os.environ.get("NBODY_STREAMS_CPU_ORBITS", "1") != "0"
 
 
 def _is_gpu_potential(pot) -> bool:
@@ -225,12 +236,29 @@ class _GPUBackend:
         self._tables: dict = {}
 
     # -- kernel tables, built once per potential ---------------------------
-    def tables(self, pot):
+    def tables(self, pot, host=False):
         from ..agama_helper._orbit import _Tables
-        hit = self._tables.get(id(pot))
-        if hit is None:
-            hit = self._tables[id(pot)] = (pot, _Tables(pot))   # pot: keeps id() valid
+        hit = self._tables.get((id(pot), host))
+        if hit is None:                             # pot: keeps id() valid
+            hit = self._tables[id(pot), host] = (pot, _Tables(pot, host=host))
         return hit[1]
+
+    # -- where an orbit call runs --------------------------------------------
+    @staticmethod
+    def on_cpu() -> bool:
+        """Whether single orbits run on the CPU."""
+        if not _CPU_ORBITS:
+            return False
+        from ..agama_helper import _orbit_host
+        return _orbit_host.library() is not None
+
+    def _orbit(self, pot, ic, time, timestart, trajsize=1, accuracy=1e-8, **kwargs):
+        """``_orbit_impl`` in *pot*: one orbit (*ic* of shape (6,)) on a CPU
+        thread when that is available, anything else on the GPU."""
+        from ..agama_helper._orbit import _orbit_impl
+        host = np.ndim(ic) == 1 and self.on_cpu()
+        return _orbit_impl(pot, ic, time, timestart, trajsize, accuracy,
+                           _tables=self.tables(pot, host), _host=host, **kwargs)
 
     # -- potentials ---------------------------------------------------------
     def composite(self, *pots):
@@ -286,23 +314,20 @@ class _GPUBackend:
     # -- orbits -------------------------------------------------------------
     def orbit(self, potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
               verbose=False, output_times=None, **kwargs: Any):
-        from ..agama_helper._orbit import _orbit_impl
         if kwargs:
             raise TypeError(f"Unsupported orbit arguments on the GPU backend: {sorted(kwargs)}")
-        times, traj, _ = _orbit_impl(
-            potential, ic, time, timestart, trajsize, accuracy,
-            output_times=output_times, _tables=self.tables(potential))
+        times, traj, _ = self._orbit(potential, ic, time, timestart, trajsize, accuracy,
+                                     output_times=output_times)
         return times, traj
 
     def dense_orbit(self, pot, ic, time, timestart, method="dprkn8", accuracy=1e-8):
         """One orbit sampled finely enough for a centre table: at least
         ``1 / _TRAJ_RAD`` points per radian of its fastest motion.  Returns
         ``(times, trajectory, nsteps)`` in the order of integration."""
-        from ..agama_helper._orbit import _orbit_impl
         npts = self._TRAJ_MIN
         while True:
-            times, traj, info = _orbit_impl(pot, ic, time, timestart, npts, accuracy,
-                                            method=method, _tables=self.tables(pot))
+            times, traj, info = self._orbit(pot, ic, time, timestart, npts, accuracy,
+                                            method=method)
             rate = np.linalg.norm(traj[:, 3:6], axis=1) / np.maximum(
                 np.linalg.norm(traj[:, :3], axis=1), 1e-300)
             need = int(np.ceil(abs(time) * float(rate.max()) / self._TRAJ_RAD)) + 1
@@ -339,18 +364,24 @@ class _GPUBackend:
         integrated a second time with 'dop853' for its step count alone.
         ('dprkn8' takes a different number of steps; counting those would
         change the number of updates at a given *step_size*, and with it the
-        mass-loss history.)  The updates are spaced evenly in
+        mass-loss history.)  Where the orbit has to run on a GPU thread
+        (:meth:`on_cpu` is false) it is integrated once, with 'dop853', for
+        both.  The updates are spaced evenly in
         the progenitor's orbital phase (``int |v| / r dt``), which is where
         an adaptive integrator puts its steps: closer together near
         pericentre.  In an ``Evolving`` host the steps also end on the
         snapshot times, so there are more of them, and more updates, than
         Agama's integrator would give.
         """
-        from ..agama_helper._orbit import _orbit_impl
         t0, T = (time_end - time_total, time_total) if forward else (time_end, -time_total)
-        times, orbit, _ = self.dense_orbit(pot, ic, T, t0)
-        nsteps = int(_orbit_impl(pot, ic, T, t0, method="dop853",
-                                 _tables=self.tables(pot))[2]["nsteps"][0])
+        if self.on_cpu():
+            times, orbit, _ = self.dense_orbit(pot, ic, T, t0)
+            with warnings.catch_warnings():
+                # only the step count is used, not the accuracy of this orbit
+                warnings.simplefilter("ignore", RuntimeWarning)
+                nsteps = int(self._orbit(pot, ic, T, t0, method="dop853")[2]["nsteps"][0])
+        else:
+            times, orbit, nsteps = self.dense_orbit(pot, ic, T, t0, method="dop853")
         if not forward:
             if dyn_mass != 0:
                 _, orbit = _integrate_orbit_with_dynamical_friction(

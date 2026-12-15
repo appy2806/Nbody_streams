@@ -14,6 +14,10 @@ read by both codes from the same INI file.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -473,3 +477,128 @@ def test_rnb_dynamical_friction_orbit(host_cpu, host_gpu):
         dynFric=True, pot_for_dynFric_sigma=sigma_pot, time_total=1.0, time_end=TIME_END,
         save_rate=3, seed=1)
     assert np.all(np.isfinite(out["part_xv"]))
+
+
+# ---------------------------------------------------------------------------
+# 4. Single orbits on a CPU thread
+# ---------------------------------------------------------------------------
+# The GPU backend integrates the progenitor and the perturber, one orbit
+# each, with the CPU build of the orbit kernel (agama_helper._orbit_host) in
+# the same PotentialGPU, and falls back to a GPU thread where that build is
+# not available.  Everything above ran through whichever of the two this
+# machine has; here the two are compared.
+
+from nbody_streams.agama_helper import _orbit_host as H              # noqa: E402
+
+needs_host_lib = pytest.mark.skipif(
+    not B._GPUBackend.on_cpu(),
+    reason="the orbit kernel cannot be built for the CPU here (C++ compiler)")
+
+
+@pytest.fixture
+def cpu_launches(monkeypatch):
+    """The kernels the CPU build is asked to run."""
+    calls = []
+    real = H.launch
+    monkeypatch.setattr(H, "launch", lambda name, args: (calls.append(name), real(name, args))[1])
+    return calls
+
+
+@needs_host_lib
+@pytest.mark.parametrize("precision, prog, med", [("float64", 1e-7, 1e-6),
+                                                  ("float32", 2e-3, 2e-3)])
+def test_stream_with_single_orbits_on_cpu_or_gpu(precision, prog, med, cpu_launches,
+                                                 monkeypatch):
+    """The same stream either way.  In this smooth host the two builds take
+    the same steps, and the progenitor differs by their rounding (float32:
+    by the rounding of its forces, which sets the error of an orbit)."""
+    host = PotentialGPU(file=str(MW_POT_FILE), precision=precision)
+
+    def both(**kw):
+        n = len(cpu_launches)
+        monkeypatch.setattr(B, "_CPU_ORBITS", True)
+        on_cpu = _spray(host, prog_pot_kind="Plummer", **kw)
+        new = cpu_launches[n:]
+        monkeypatch.setattr(B, "_CPU_ORBITS", False)
+        on_gpu = _spray(host, prog_pot_kind="Plummer", **kw)
+        assert len(cpu_launches) == n + len(new)
+        d = _dx(on_cpu["part_xv"], on_gpu["part_xv"])
+        return new, _dx(on_cpu["prog_xv"], on_gpu["prog_xv"]).max(), np.median(d), d
+
+    # one orbit on the CPU: the progenitor's rewind.  The particles' own
+    # orbits stay on the GPU, with or without snapshots.
+    new, dprog, dmed, d = both()
+    assert new == ["orbit_dprkn8"]
+    assert dprog < prog and dmed < med and np.percentile(d, 99) < 0.1
+    new, dprog, dmed, d = both(save_rate=5)
+    assert new == ["orbit_dprkn8"]
+    assert dprog < prog and np.nanmedian(d) < med
+    # With a perturber: its orbit (to the start, then its track) as well.
+    # Its moving potential is a table in time, where a rounding difference
+    # can change a step: the progenitor then differs by the integration
+    # error at the default accuracy.
+    new, dprog, dmed, d = both(add_perturber=PERTURBER)
+    assert len(new) >= 3 and set(new) == {"orbit_dprkn8"}
+    assert dprog < max(prog, 2e-4) and dmed < max(med, 1e-5) and np.percentile(d, 99) < 0.1
+
+
+@needs_host_lib
+def test_rnb_with_progenitor_on_cpu_or_gpu(host_gpu, cpu_launches, monkeypatch):
+    be = B._GPUBackend()
+    tc, oc, ec = be.progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
+    # the trajectory with 'dprkn8', the number of updates from 'dop853'
+    assert cpu_launches.count("orbit_dop853") == 1
+    assert set(cpu_launches) == {"orbit_dprkn8", "orbit_dop853"}
+    n = len(cpu_launches)
+    kw = dict(scaleradius=DWARF_SCALE, num_particles=3000, prog_pot_kind="Plummer", seed=5)
+    on_cpu = _rnb(host_gpu, **kw)
+    assert len(cpu_launches) > n
+    n = len(cpu_launches)
+
+    monkeypatch.setattr(B, "_CPU_ORBITS", False)
+    tg, og, eg = be.progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
+    on_gpu = _rnb(host_gpu, **kw)
+    assert len(cpu_launches) == n
+    # a GPU thread integrates the orbit once, with 'dop853': the same update
+    # times, and the same trajectory to the accuracy of the integration
+    assert len(ec) == len(eg) and np.abs(ec - eg).max() < 1e-6
+    assert np.array_equal(tc, tg) and _dx(oc, og).max() < 1e-3
+    assert _dx(oc, be.dense_orbit(host_gpu, SAT_XV, -3.0, TIME_END)[1][::-1]).max() < 1e-7
+    # the runs: the same satellite at the start, the same mass-loss history
+    # as far as two runs of a chaotic system have one (the scatter between
+    # seeds is 0.01-0.03)
+    assert np.array_equal(on_cpu["times"], on_gpu["times"])
+    assert np.abs(on_cpu["part_xv"][:, 0] - on_gpu["part_xv"][:, 0]).max() < 1e-3
+    fc, fg = on_cpu["bound_mass"] / DWARF_MASS, on_gpu["bound_mass"] / DWARF_MASS
+    assert np.abs(fc - fg).max() < 0.04
+
+
+@pytest.mark.parametrize("cxx", ["no-such-compiler-xyz", "false"])
+def test_single_orbits_fall_back_to_the_gpu(host_gpu, monkeypatch, tmp_path, cxx):
+    """No compiler, or one that fails: a warning, once, and the GPU thread."""
+    monkeypatch.setattr(B, "_CPU_ORBITS", False)
+    ref = _spray(host_gpu, prog_pot_kind="Plummer", add_perturber=PERTURBER)
+    ref_orbit = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
+    monkeypatch.setattr(B, "_CPU_ORBITS", True)
+    monkeypatch.setattr(H, "_LIB", None)
+    monkeypatch.setenv("NBODY_STREAMS_CACHE", str(tmp_path))
+    monkeypatch.setenv("CXX", cxx)
+    with pytest.warns(RuntimeWarning, match="CPU build of the orbit kernel is not available"):
+        out = _spray(host_gpu, prog_pot_kind="Plummer", add_perturber=PERTURBER)
+    assert np.array_equal(out["part_xv"], ref["part_xv"])
+    assert not B._GPUBackend.on_cpu()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        again = _spray(host_gpu, prog_pot_kind="Plummer", add_perturber=PERTURBER)
+        orbit = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
+    assert np.array_equal(again["part_xv"], ref["part_xv"])
+    assert all(np.array_equal(a, b) for a, b in zip(orbit, ref_orbit))
+
+
+def test_cpu_orbits_switch_in_the_environment():
+    code = ("from nbody_streams.fast_sims import _backend as B; "
+            "print(B._CPU_ORBITS, B._GPUBackend.on_cpu())")
+    for value, expect in (("0", "False False"), ("1", "True")):
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                             env=dict(os.environ, NBODY_STREAMS_CPU_ORBITS=value))
+        assert out.stdout.strip().startswith(expect), out.stderr
