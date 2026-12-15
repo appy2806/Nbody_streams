@@ -403,8 +403,8 @@ The arguments, defaults and returned dictionaries are the same on both
 backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
 
 - The progenitor, the perturber and all particles are integrated by
-  [`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit) (the
-  particles with `'dprkn8'`, at `accuracy_integ`).  Snapshots
+  [`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit) with
+  `'dprkn8'` (the particles at `accuracy_integ`).  Snapshots
   (`save_rate > 1`) are read from the integrator's dense output at the save
   times (`output_times`), not interpolated afterwards.
 - The tidal tensor at the release points of the spray (for the Jacobi radius)
@@ -416,7 +416,9 @@ backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
   the satellite is refitted by `fit_multipole_gpu(lmax=0)` and the bound
   mass is summed there.  The number of potential updates is counted as on
   the CPU (steps of a `'dop853'` integration of the progenitor orbit, divided
-  by `step_size`) and the updates are spread evenly over the progenitor's
+  by `step_size`; that integration is used for its step count only, the
+  progenitor's trajectory is a `'dprkn8'` orbit like every other orbit on the
+  GPU) and the updates are spread evenly over the progenitor's
   orbital phase; the CPU path groups the steps of Agama's integrator, which
   amounts to nearly the same in a static host (see [Timing](#timing) for an
   `Evolving` host).

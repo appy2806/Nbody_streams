@@ -332,21 +332,26 @@ class _GPUBackend:
         """Progenitor trajectory in forward-time order and the times at which
         the satellite potential is updated: ``(times, orbit, edges)``.
 
-        The trajectory is a dense table (see :meth:`dense_orbit`).  The
-        number of updates follows the CPU rule, one per *step_size* steps of
-        the 'dop853' integrator at Agama's default accuracy, and the updates
-        are spaced evenly in the progenitor's orbital phase
-        (``int |v| / r dt``), which is where an adaptive integrator puts its
-        steps: closer together near pericentre.  In an ``Evolving`` host the
-        steps also end on the snapshot times, so there are more of them, and
-        more updates, than Agama's integrator would give.
+        The trajectory is a dense table (see :meth:`dense_orbit`), integrated
+        with 'dprkn8' like every other orbit of this backend.  The number of
+        updates follows the CPU rule, one per *step_size* steps of the
+        'dop853' integrator at Agama's default accuracy: the same orbit is
+        integrated a second time with 'dop853' for its step count alone.
+        ('dprkn8' takes a different number of steps; counting those would
+        change the number of updates at a given *step_size*, and with it the
+        mass-loss history.)  The updates are spaced evenly in
+        the progenitor's orbital phase (``int |v| / r dt``), which is where
+        an adaptive integrator puts its steps: closer together near
+        pericentre.  In an ``Evolving`` host the steps also end on the
+        snapshot times, so there are more of them, and more updates, than
+        Agama's integrator would give.
         """
-        if forward:
-            times, orbit, nsteps = self.dense_orbit(
-                pot, ic, time_total, time_end - time_total, method="dop853")
-        else:
-            times, orbit, nsteps = self.dense_orbit(
-                pot, ic, -time_total, time_end, method="dop853")
+        from ..agama_helper._orbit import _orbit_impl
+        t0, T = (time_end - time_total, time_total) if forward else (time_end, -time_total)
+        times, orbit, _ = self.dense_orbit(pot, ic, T, t0)
+        nsteps = int(_orbit_impl(pot, ic, T, t0, method="dop853",
+                                 _tables=self.tables(pot))[2]["nsteps"][0])
+        if not forward:
             if dyn_mass != 0:
                 _, orbit = _integrate_orbit_with_dynamical_friction(
                     ic, pot, dyn_mass, time_total, time_end, pot_sigma,

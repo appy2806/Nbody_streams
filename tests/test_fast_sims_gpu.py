@@ -318,7 +318,8 @@ def _radii(res, k):
 
 def test_rnb_update_times(host_cpu, host_gpu):
     """The GPU updates the satellite about as often as the CPU (the same
-    rule on the same stepper), at times spread over the orbital phase."""
+    rule on the same stepper), at times spread over the orbital phase.  The
+    trajectory itself is a 'dprkn8' orbit."""
     tc, oc, ec = B._CPUBackend().progenitor_orbit(SAT_XV, host_cpu, 3.0, TIME_END, False, 10)
     tg, og, eg = B._GPUBackend().progenitor_orbit(SAT_XV, host_gpu, 3.0, TIME_END, False, 10)
     assert eg[0] == tg[0] == TIME_END - 3.0 and eg[-1] == tg[-1] == TIME_END
@@ -328,9 +329,14 @@ def test_rnb_update_times(host_cpu, host_gpu):
     from scipy.interpolate import CubicHermiteSpline
     pos = CubicHermiteSpline(tg, og[:, :3], og[:, 3:])(tc)
     assert np.abs(pos - oc[:, :3]).max() < 1e-4
-    # forwards, from the same point
+    # forwards, from the same point (there and back at the default accuracy)
     tf, of, ef = B._GPUBackend().progenitor_orbit(og[0], host_gpu, 3.0, TIME_END, True, 10)
-    assert np.abs(of[-1, :3] - SAT_XV[:3]).max() < 1e-5 and len(ef) == len(eg)
+    assert np.abs(of[-1, :3] - SAT_XV[:3]).max() < 1e-4 and len(ef) == len(eg)
+    # the number of updates is the step count of 'dop853', not of 'dprkn8'
+    be = B._GPUBackend()
+    n853 = be.dense_orbit(host_gpu, SAT_XV, -3.0, TIME_END, method="dop853")[2]
+    n8 = be.dense_orbit(host_gpu, SAT_XV, -3.0, TIME_END)[2]
+    assert len(eg) - 1 == int(np.ceil(n853 / 10)) != int(np.ceil(n8 / 10))
     # short steps near pericentre: the shortest interval is where r is small
     r_mid = np.linalg.norm(CubicHermiteSpline(tg, og[:, :3], og[:, 3:])(
         0.5 * (eg[1:] + eg[:-1])), axis=1)
