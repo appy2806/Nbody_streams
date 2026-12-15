@@ -21,6 +21,15 @@ Time tables built on the same times (the centre and the mass/radius tables
 of a set of subhalos, say) share one copy of their knots, and the kernel
 does not search a set of knots again while successive tables use it.
 
+On the CPU
+----------
+The kernel source also builds for the host (``_orbit_host.py``), and
+``_orbit_impl(..., _host=True)`` then integrates on one CPU thread, from
+host copies of the same tables.  One GPU thread is slow, so that is the
+faster way for a single orbit: ``fast_sims`` integrates the progenitor and
+the perturber of a stream this way.  :func:`orbit` itself always runs on the
+GPU.
+
 Steppers
 --------
 ``'dprkn8'`` (default) and ``'dop853'`` are ports of Agama's
@@ -163,21 +172,28 @@ def _analytic_source() -> str:
     return "\n".join(parts)
 
 
+def _kernel_source() -> str:
+    """The source of the integration kernel: the Multipole and CylSpline
+    evaluators, the analytic models and the steppers.  Compiled by nvcc for
+    the GPU and, unchanged, by the host compiler (``_orbit_host``)."""
+    files = ("_multipole_potential_kernel.cu", "_cylspl_potential_kernel.cu",
+             "_orbit_kernel.cu")
+    for f in files:
+        if not (_HERE / f).exists():
+            raise FileNotFoundError(f"CUDA kernel file not found: {_HERE / f}")
+    mult, cyl, orb = ((_HERE / f).read_text() for f in files)
+    marker = "//@ANALYTIC@"
+    if marker not in orb:
+        raise RuntimeError("_orbit_kernel.cu: analytic insertion point missing.")
+    return "\n".join(["#include <cmath>", mult, cyl,
+                      orb.replace(marker, _analytic_source())])
+
+
 def _get_module():
     global _MODULE
     if _MODULE is None:
         require_cupy("orbit()")
-        files = ("_multipole_potential_kernel.cu", "_cylspl_potential_kernel.cu",
-                 "_orbit_kernel.cu")
-        for f in files:
-            if not (_HERE / f).exists():
-                raise FileNotFoundError(f"CUDA kernel file not found: {_HERE / f}")
-        mult, cyl, orb = ((_HERE / f).read_text() for f in files)
-        marker = "//@ANALYTIC@"
-        if marker not in orb:
-            raise RuntimeError("_orbit_kernel.cu: analytic insertion point missing.")
-        code = "\n".join(["#include <cmath>", mult, cyl,
-                          orb.replace(marker, _analytic_source())])
+        code = _kernel_source()
         # same options as the potential kernels, so the leaves evaluate
         # identically; see _get_cylspl_module for the sm_90 ptxas workaround
         options = ("--use_fast_math", "-std=c++14")
@@ -192,9 +208,13 @@ def _get_module():
 # ---------------------------------------------------------------------------
 
 class _Tables:
-    """Device-side description of one potential tree."""
+    """Description of one potential tree for the kernel: on the device, or
+    with ``host=True`` in host memory for the CPU build of the kernel
+    (``_orbit_host``), where the pointer table refers to host copies of the
+    leaves' device arrays."""
 
-    def __init__(self, pot):
+    def __init__(self, pot, host=False):
+        self.host = host
         self.nodes: list = []
         self.D: list = []               # chunks of the double pool
         self.nD = 0
@@ -215,8 +235,9 @@ class _Tables:
                 f"orbit() supports {_MAXDEPTH}.")
 
         def dev(a, dtype):
-            a = np.asarray(a, dtype=dtype)
-            return cp.asarray(a if a.size else np.zeros(1, dtype=dtype))
+            a = np.ascontiguousarray(a, dtype=dtype)
+            a = a if a.size else np.zeros(1, dtype=dtype)
+            return a if host else cp.asarray(a)
 
         self.d_nodes = dev(np.array(self.nodes, dtype=np.int32).ravel(), np.int32)
         self.d_D = dev(np.concatenate(self.D) if self.D else [], np.float64)
@@ -246,8 +267,15 @@ class _Tables:
     def _p(self, arrays) -> int:
         off = len(self.P)
         for a in arrays:
+            if self.host:
+                from ._orbit_host import host_array
+                a = host_array(a)
+                ptr = a.ctypes.data
+            else:
+                a = cp.asarray(a)
+                ptr = a.data.ptr
             self.keep.append(a)
-            self.P.append(int(a.data.ptr))
+            self.P.append(int(ptr))
         return off
 
     def _spline(self, spl) -> int:
@@ -367,8 +395,8 @@ class _Tables:
             sid = [self._spline(s) if s is not None else -1
                    for s in (pot._p_spl, pot._q_spl, pot._n_spl)]
             i = self._i([ig, ibg, int(pot._nq), int(pot._nt), int(pot._by_mass), *sid])
-            p = self._p([cp.asarray(pot._s2, dtype=cp.float64),
-                         cp.asarray(pot._wn, dtype=cp.float64), pot._tl, pot._ts])
+            p = self._p([np.asarray(pot._s2, dtype=np.float64),
+                         np.asarray(pot._wn, dtype=np.float64), pot._tl, pot._ts])
             node(_SPHEROID, flags=f32, d=d, p=p, i=i)
             if f32:
                 self.f32_leaves["analytic"].add("Spheroid")
@@ -396,22 +424,34 @@ class _Tables:
                 "Shifted / Scaled / Tilted / Rotating combinations of them.")
 
 
-def _probe(potential, xyz, t, want_phi=True):
+def _launch(name, n, args, host=False):
+    """Run kernel *name* for *n* orbits or points: on the GPU, or with
+    ``host=True`` on one CPU thread (*args* are then NumPy arrays)."""
+    if host:
+        from ._orbit_host import launch
+        launch(name, args)
+    else:
+        _get_module().get_function(name)(
+            ((n + _THREADS - 1) // _THREADS,), (_THREADS,), args)
+
+
+def _probe(potential, xyz, t, want_phi=True, _host=False):
     """Phi and force of the flattened tree at points *xyz* (N,3) and times *t*
     (scalar or (N,)): the in-kernel evaluation, for checking it against
     ``potential.potential()`` / ``potential.force()``.  ``want_phi=False``
     evaluates the force only, as most stages of a step do (Phi is then 0
-    for the analytic models and Spheroid)."""
-    tab = _Tables(potential)
-    xyz = cp.ascontiguousarray(cp.asarray(xyz, dtype=cp.float64).reshape(-1, 3))
+    for the analytic models and Spheroid).  ``_host=True``: the CPU build
+    of the kernel (NumPy in, NumPy out)."""
+    xp = np if _host else cp
+    tab = _Tables(potential, host=_host)
+    xyz = xp.ascontiguousarray(xp.asarray(xyz, dtype=xp.float64).reshape(-1, 3))
     n = xyz.shape[0]
-    tt = cp.ascontiguousarray(cp.broadcast_to(cp.asarray(t, dtype=cp.float64), (n,)))
-    phi = cp.empty(n, dtype=cp.float64)
-    force = cp.empty((n, 3), dtype=cp.float64)
+    tt = xp.ascontiguousarray(xp.broadcast_to(xp.asarray(t, dtype=xp.float64), (n,)))
+    phi = xp.empty(n, dtype=xp.float64)
+    force = xp.empty((n, 3), dtype=xp.float64)
     if n:
-        _get_module().get_function("orbit_probe")(
-            ((n + _THREADS - 1) // _THREADS,), (_THREADS,),
-            (xyz, tt) + tab.args() + (np.int32(bool(want_phi)), phi, force, np.int32(n)))
+        _launch("orbit_probe", n, (xyz, tt) + tab.args() + (
+            np.int32(bool(want_phi)), phi, force, np.int32(n)), _host)
     return phi, force
 
 
@@ -427,13 +467,23 @@ def _n_threads(n: int) -> int:
 def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
                 Omega=0.0, method="dprkn8", maxNumSteps=100_000_000,
                 dtype=np.float64, output_times=None, _sort=True, _threads=None,
-                _breaks=True, _tables=None):
+                _breaks=True, _tables=None, _host=False):
     """:func:`orbit`, also returning per-orbit diagnostics as a dict
     (``status``, ``nsteps``, ``nevals`` per orbit; ``n_breaks``).
     ``_breaks=False`` lets steps run across snapshot times (for testing).
     ``_tables``: the :class:`_Tables` of *potential*, when the caller already
-    has them (several calls in the same potential)."""
+    has them (several calls in the same potential).
+    ``_host=True``: integrate on one CPU thread, one orbit after the other,
+    with the host build of the kernel (``_orbit_host``; *_tables* must then
+    be host tables).  For a few orbits, where one GPU thread per orbit is the
+    slow way.  Returns NumPy arrays."""
     require_cupy("orbit()")
+    # where the integration runs; xp arrays go into the kernel
+    xp = np if _host else cp
+    if _host:
+        ic, time, timestart, output_times = (
+            cp.asnumpy(a) if isinstance(a, cp.ndarray) else a
+            for a in (ic, time, timestart, output_times))
     from ._potential import _GPUPotBase
 
     if not isinstance(potential, _GPUPotBase):
@@ -475,17 +525,17 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
             raise ValueError("Give trajsize or output_times, not both.")
         if np.iscomplexobj(output_times):
             raise TypeError("output_times must be real.")
-        tout = cp.ascontiguousarray(cp.asarray(output_times, dtype=cp.float64))
+        tout = xp.ascontiguousarray(xp.asarray(output_times, dtype=xp.float64))
         if tout.ndim != 1 or tout.size == 0:
             raise ValueError("output_times must be a 1-D array of at least one time "
                              "(the same for all orbits).")
-        if not bool(cp.isfinite(tout).all()) or not bool((tout[1:] > tout[:-1]).all()):
+        if not bool(xp.isfinite(tout).all()) or not bool((tout[1:] > tout[:-1]).all()):
             raise ValueError("output_times must be finite and strictly increasing.")
 
     on_gpu = isinstance(ic, cp.ndarray)
     if np.iscomplexobj(ic):
         raise TypeError("ic must be real.")
-    ic_d = cp.asarray(ic, dtype=cp.float64)
+    ic_d = xp.asarray(ic, dtype=xp.float64)
     single = ic_d.ndim == 1
     if not ((ic_d.ndim == 1 and ic_d.shape[0] == 6) or (ic_d.ndim == 2 and ic_d.shape[1] == 6)):
         raise ValueError("ic must be an array of 6 numbers or of shape (N, 6).")
@@ -493,29 +543,31 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     n = ic_d.shape[0]
 
     def per_orbit(v, name):
-        a = cp.asarray(v, dtype=cp.float64)
+        a = xp.asarray(v, dtype=xp.float64)
         if a.ndim == 0:
-            return cp.full(n, float(a), dtype=cp.float64)
+            return xp.full(n, float(a), dtype=xp.float64)
         if a.shape != (n,):
             raise ValueError(f"{name} must be a scalar or have one value per orbit ({n}).")
         return a
 
     T = per_orbit(time, "time")
     t0 = per_orbit(timestart, "timestart")
-    if not bool((cp.isfinite(T) & cp.isfinite(t0)).all()):
+    if not bool((xp.isfinite(T) & xp.isfinite(t0)).all()):
         raise ValueError("time and timestart must be finite.")
     S = int(trajsize) if tout is None else int(tout.size)
 
     info = dict(status=np.zeros(n, np.int32), nsteps=np.zeros(n, np.int32),
                 nevals=np.zeros(n, np.int32), n_breaks=0)
-    xp = cp if on_gpu else np
     # before anything is returned: a potential orbit() cannot integrate in is
     # an error whatever the number of orbits
-    tab = _Tables(potential) if _tables is None else _tables
+    tab = _Tables(potential, host=_host) if _tables is None else _tables
+    if tab.host != _host:
+        raise ValueError("_tables were built for the other device.")
     info["n_breaks"] = tab.n_breaks
     if n == 0:
-        times = xp.empty((0, S), dtype=np.float64)
-        traj = xp.empty((0, S, 6), dtype=out_dtype)
+        out_xp = cp if on_gpu else np
+        times = out_xp.empty((0, S), dtype=np.float64)
+        traj = out_xp.empty((0, S, 6), dtype=out_dtype)
         if tout is not None:
             times = tout if on_gpu else cp.asnumpy(tout)
         return times, traj, info
@@ -534,8 +586,11 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
     # The kernel's threads take orbits from a queue.  When there are more
     # orbits than threads, queue the longest first (length ~ number of
     # radians), so that what is left at the end, when threads start to run
-    # out of work, is short.
-    nthr = _n_threads(n) if _threads is None else max(1, min(n, int(_threads)))
+    # out of work, is short.  (The one host thread takes them as they come.)
+    if _host:
+        nthr = n
+    else:
+        nthr = _n_threads(n) if _threads is None else max(1, min(n, int(_threads)))
     order = None
     if _sort and n > nthr:
         r2 = (ic_d[:, :3] ** 2).sum(axis=1)
@@ -543,36 +598,34 @@ def _orbit_impl(potential, ic, time, timestart=0.0, trajsize=1, accuracy=1e-8,
         work = cp.abs(T) * cp.sqrt(v2 / cp.maximum(r2, 1e-300))
         order = cp.argsort(-cp.nan_to_num(work, nan=0.0, posinf=1e300))
         ic_d, T, t0 = ic_d[order], T[order], t0[order]
-    ic_d = cp.ascontiguousarray(ic_d)
-    T, t0 = cp.ascontiguousarray(T), cp.ascontiguousarray(t0)
+    ic_d = xp.ascontiguousarray(ic_d)
+    T, t0 = xp.ascontiguousarray(T), xp.ascontiguousarray(t0)
 
-    out = cp.full((n, S, 6), cp.nan, dtype=out_dtype)
-    tfinal = cp.empty(n, dtype=cp.float64)
-    status = cp.empty(n, dtype=cp.int32)
-    nstep = cp.empty(n, dtype=cp.int32)
-    neval = cp.empty(n, dtype=cp.int32)
-    queue = cp.zeros(1, dtype=cp.int32)
-    _get_module().get_function(_METHODS[key])(
-        ((nthr + _THREADS - 1) // _THREADS,), (_THREADS,),
-        (ic_d, t0, T) + tab.args() + (
-            np.float64(Omega), tab.d_breaks, np.int32(tab.n_breaks if _breaks else 0),
-            np.int32(bool(tab.jumps and _breaks)), np.float64(accuracy), np.int32(min(int(maxNumSteps), 2**31 - 1)),
-            np.int32(S), tout if tout is not None else tfinal,
-            np.int32(0 if tout is None else S),
-            np.int32(out_dtype == np.dtype(np.float32)), out,
-            tfinal, status, nstep, neval, queue, np.int32(n)))
+    out = xp.full((n, S, 6), xp.nan, dtype=out_dtype)
+    tfinal = xp.empty(n, dtype=xp.float64)
+    status = xp.empty(n, dtype=xp.int32)
+    nstep = xp.empty(n, dtype=xp.int32)
+    neval = xp.empty(n, dtype=xp.int32)
+    queue = xp.zeros(1, dtype=xp.int32)
+    _launch(_METHODS[key], nthr, (ic_d, t0, T) + tab.args() + (
+        np.float64(Omega), tab.d_breaks, np.int32(tab.n_breaks if _breaks else 0),
+        np.int32(bool(tab.jumps and _breaks)), np.float64(accuracy), np.int32(min(int(maxNumSteps), 2**31 - 1)),
+        np.int32(S), tout if tout is not None else tfinal,
+        np.int32(0 if tout is None else S),
+        np.int32(out_dtype == np.dtype(np.float32)), out,
+        tfinal, status, nstep, neval, queue, np.int32(n)), _host)
 
     if tout is not None:
         times = None                        # the shared times, set below
     elif S > 1:
         # the first sample is the initial condition, also for an orbit that
         # fails on its first step
-        out[:, 0] = cp.where(cp.isnan(out[:, 0]), ic_d.astype(out_dtype), out[:, 0])
+        out[:, 0] = xp.where(xp.isnan(out[:, 0]), ic_d.astype(out_dtype), out[:, 0])
         # the output grid of agama.orbit: t0 +- k |T| / (S-1)
-        k = cp.arange(S, dtype=cp.float64)
+        k = xp.arange(S, dtype=xp.float64)
         times = t0[:, None] + (T / (S - 1))[:, None] * k[None, :]
         # samples an unfinished orbit never reached are NaN, as is their time
-        times = cp.where(cp.isnan(out[:, :, 0].astype(cp.float64)), cp.nan, times)
+        times = xp.where(xp.isnan(out[:, :, 0].astype(xp.float64)), xp.nan, times)
     else:
         times = tfinal[:, None]             # where the orbit actually stopped
 
