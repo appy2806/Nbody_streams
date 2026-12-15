@@ -402,11 +402,17 @@ in `float64` or `precision='float32'`.
 The arguments, defaults and returned dictionaries are the same on both
 backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
 
-- The progenitor, the perturber and all particles are integrated by
-  [`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit) with
-  `'dprkn8'` (the particles at `accuracy_integ`).  Snapshots
+- The progenitor, the perturber and all particles are integrated by the
+  kernel of [`nbody_streams.orbit`](agama_helper.md#orbit-integration-orbit)
+  with `'dprkn8'` (the particles at `accuracy_integ`).  Snapshots
   (`save_rate > 1`) are read from the integrator's dense output at the save
   times (`output_times`), not interpolated afterwards.
+- The particles are integrated on the GPU, one thread each.  The progenitor
+  and the perturber are one orbit each, and for one orbit a GPU thread is
+  the slow way (seconds in a host like m12i below, against tens of ms on a
+  CPU core): these orbits run on one CPU thread, through the same kernel
+  source compiled for the host, in the same `PotentialGPU`.  See
+  [Single orbits on the CPU](#single-orbits-on-the-cpu).
 - The tidal tensor at the release points of the spray (for the Jacobi radius)
   is a 4th-order central finite difference of the force, with step 1e-4 r in
   float64 and 1e-3 r in float32.  It agrees with Agama's analytic derivatives
@@ -417,14 +423,59 @@ backends, and the returned arrays are NumPy arrays.  What differs on the GPU:
   mass is summed there.  The number of potential updates is counted as on
   the CPU (steps of a `'dop853'` integration of the progenitor orbit, divided
   by `step_size`; that integration is used for its step count only, the
-  progenitor's trajectory is a `'dprkn8'` orbit like every other orbit on the
-  GPU) and the updates are spread evenly over the progenitor's
+  progenitor's trajectory is a `'dprkn8'` orbit like every other orbit of
+  this backend) and the updates are spread evenly over the progenitor's
   orbital phase; the CPU path groups the steps of Agama's integrator, which
   amounts to nearly the same in a static host (see [Timing](#timing) for an
   `Evolving` host).
 - The progenitor and perturber potentials are the GPU counterparts of the
   Agama ones (King is Agama's King model as a GPU Multipole); their forces
   agree with Agama's to better than 1e-5.
+
+### Single orbits on the CPU
+
+Nothing to set up: the first stream in a `PotentialGPU` host compiles the
+orbit kernel for the CPU as well (about 3 s, once) and later calls load the
+result.
+
+- **Compiler.** `$CXX` if set, else `g++`.  The library is kept in
+  `$NBODY_STREAMS_CACHE` if set, else `$XDG_CACHE_HOME/nbody_streams`, else
+  `~/.cache/nbody_streams`, and is rebuilt when the kernel source, the
+  compiler or its flags change.  It is built with `-O2` (and `-mfma` where
+  the CPU has it), not for the CPU of the node at hand, so a cache in a home
+  directory shared by different nodes is safe; a node without a compiler
+  loads what a node with one has built.
+- **Without one.** If the library cannot be built, a `RuntimeWarning` says
+  why, once, and these orbits run on a GPU thread: the same results to
+  within the integration error, and the times of the "GPU thread" columns
+  under [Timing](#timing).  `NBODY_STREAMS_CPU_ORBITS=0` in the environment
+  asks for that path.
+- **Memory.** The CPU reads the potential from host copies of its tables.
+  They are made the first time a potential is used and kept as long as it
+  lives: nothing for analytic models, and for the m12i host below 230 MB in
+  0.25 s (345 MB in 0.4 s with `precision='float32'`, which stores both
+  precisions).  Later streams in the same host pay 8 ms to describe it.
+- **Results.** The two builds of the kernel evaluate the same force to
+  rounding (4e-16 in m12i; 3e-7 for `precision='float32'` analytic models,
+  where the GPU's fast single-precision arithmetic differs).  In a smooth
+  host they take the same steps, and the progenitor is the same to 5e-9 kpc.
+  In a host with snapshots or time tables a rounding difference can change a
+  step; the two orbits are then different solutions of the same accuracy,
+  and differ by the integration error at `accuracy=1e-8`.  For the
+  progenitor of the m12i stream below that is up to 2e-3 kpc over its 5.1
+  time units (each of the two is 1e-3 kpc from the converged orbit; two CPU
+  builds that round differently are 1e-4 kpc apart), and the particles
+  follow it: a median 1.5e-4 kpc between the two streams (90th percentile
+  3e-3 kpc; 2.5e-4 and 5e-3 kpc with float32 expansions).  That is less than
+  the difference between the GPU and Agama there (see
+  [Agreement](#agreement)).
+- In `run_restricted_nbody` the progenitor is integrated twice on the CPU
+  (the `'dprkn8'` trajectory and the `'dop853'` step count that sets the
+  number of updates).  Where the orbit has to run on a GPU thread it is
+  integrated once, with `'dop853'`, for both.
+- The orbit with dynamical friction (`dynFric=True`) is integrated by SciPy
+  with one force and one density evaluation of the `PotentialGPU` per
+  right-hand side, as before.
 
 ### Agreement
 
@@ -448,8 +499,10 @@ decreases.
 ### Timing
 
 RTX 3080 Laptop GPU against Agama on 16 CPU threads; wall time of one call
-in seconds, after the first call (which compiles the orbit kernel, about
-10 s, then cached).  "GPU f32" is the host built with `precision='float32'`.
+in seconds, after the first call (which compiles the orbit kernel for the
+GPU, about 10 s, and for the CPU, about 3 s; both are then cached on disk).
+"GPU f32" is the host built with `precision='float32'`.  The GPU columns
+have the single orbits on a CPU thread.
 
 **Particle spray** (`save_rate=1`, Plummer progenitor of 2e4 M_sun).
 Analytic host: NFW + Miyamoto-Nagai, `time_total=3`.  m12i host: a FIRE
@@ -458,42 +511,63 @@ with the acceleration of its centre, `time_total=5.1`.
 
 | Host | Particles | Agama (CPU) | GPU | GPU f32 |
 |---|---|---|---|---|
-| analytic | 1e3 | 0.044 | 0.094 | 0.073 |
-| analytic | 1e4 | 0.40 | 0.14 | 0.11 |
-| analytic | 1e5 | 4.2 | 0.65 | 0.61 |
-| m12i | 1e3 | 16.5 | 6.6 | 2.5 |
-| m12i | 1e4 | 115 | 10.2 | 2.6 |
-| m12i | 1e5 | 1200 (one run) | 39.0 | 12.0 |
+| analytic | 1e3 | 0.044 | 0.046 | 0.035 |
+| analytic | 1e4 | 0.40 | 0.086 | 0.071 |
+| analytic | 1e5 | 4.2 | 0.53 | 0.45 |
+| m12i | 1e3 | 16.5 | 3.0 | 1.3 |
+| m12i | 1e4 | 115 | 5.6 | 1.6 |
+| m12i | 1e5 | 1200 (one run) | 34.6 | 10.2 |
 
-With `save_rate=100` at 1e4 particles: 0.87 s (Agama) against 0.17 s in the
-analytic host, and 9.0 s (2.7 s in float32) on the GPU in m12i.
+With `save_rate=100` at 1e4 particles: 0.87 s (Agama) against 0.10 s in the
+analytic host, and 5.8 s (1.6 s in float32) on the GPU in m12i.
 
 **Restricted N-body** (Plummer satellite of 1e8 M_sun and 0.5 kpc,
 `time_total=3`, `step_size=10`, `save_rate=100`).
 
 | Host | Particles | Agama (CPU) | GPU | GPU f32 |
 |---|---|---|---|---|
-| analytic | 1e3 | 0.90 | 0.73 | |
-| analytic | 1e4 | 3.0 | 1.04 | |
-| analytic | 1e5 | 26.9 | 3.5 | |
-| m12i | 1e3 | 14.0 | | 6.0 |
-| m12i | 1e4 | 137 | 23.7 | 7.9 |
-| m12i | 1e5 | | | 19.9 |
+| analytic | 1e3 | 0.90 | 0.56 | 0.41 |
+| analytic | 1e4 | 3.0 | 0.79 | 0.61 |
+| analytic | 1e5 | 26.9 | 2.8 | 2.3 |
+| m12i | 1e3 | 14.0 | | 3.6 |
+| m12i | 1e4 | 137 | 15.2 | 5.2 |
+| m12i | 1e5 | | | 17.0 |
 
 Empty cells were not measured.  In the m12i host the GPU run makes fewer
-potential updates than the CPU run at the same `step_size` (70 against 107):
+potential updates than the CPU run at the same `step_size` (71 against 107):
 `nbody_streams.orbit` ends its steps on the snapshot times of an `Evolving`
 potential and needs fewer steps for the progenitor orbit than Agama does.
 
+**The single orbits** (m12i, 1e4 particles as above).  "Stage" is the
+progenitor's rewind in the spray, and the progenitor's orbit with the update
+times in restricted N-body.  The GPU-thread columns are what a machine
+without a C++ compiler gets (`NBODY_STREAMS_CPU_ORBITS=0`).  Best of 3 calls;
+the ranges are over processes that alternated the two.
+
+| Run | Host | Stage, GPU thread | Stage, CPU thread | Total, GPU thread | Total, CPU thread |
+|---|---|---|---|---|---|
+| Spray | float64 | 2.8 | 0.027 | 8.1 - 9.2 | 5.2 - 6.5 |
+| Spray | float32 | 0.98 | 0.026 | 2.5 - 2.6 | 1.5 - 1.6 |
+| Restricted N-body | float64 | 5.4 | 0.052 | 19.4 - 20.9 | 14.4 - 15.2 |
+| Restricted N-body | float32 | 1.65 | 0.047 | 6.3 - 7.5 | 4.8 - 5.2 |
+
+The stage on the CPU is 8 ms to describe the host to the kernel and one
+orbit (17 ms for 5.1 time units with `'dprkn8'`) or two (restricted N-body:
+11 ms, and 30 ms for the `'dop853'` step count).  The first stream in a
+process also loads the library and copies the host's tables (0.3 to 0.4 s
+for m12i).  Everything else in a call is the particles on the GPU, whose
+time varies by 10 to 20% from run to run on this laptop.
+
 How to read these numbers:
 
-- The GPU integrates each orbit on one GPU thread, and a call lasts as long
-  as its slowest orbit.  One thread is slow (about 0.4 ms per force
-  evaluation in the m12i host in float64, 0.1 ms with float32 expansions), so
-  the single progenitor orbit sets a floor: 1 s (float32) to 3 s (float64) of
-  every m12i spray above, and 2 to 6 s of every m12i restricted N-body run.
-  The particles cost little on top of that until the GPU is full.
-- In a cheap analytic host the CPU wins below about 1e4 particles.
+- The GPU integrates each particle's orbit on one GPU thread, and a call
+  lasts as long as its slowest orbit.  One thread is slow (about 0.4 ms per
+  force evaluation in the m12i host in float64, 0.1 ms with float32
+  expansions), and that, not the number of particles, is what is left of the
+  m12i times above: the particles cost little on top of it until the GPU is
+  full.
+- In a cheap analytic host the two backends are level at 1e3 spray
+  particles, and the GPU wins above.
 - Loading the potential is not included: for the m12i series 2.4 s on the
   GPU and 3 s in Agama.
 - This card runs float64 at 1/64 of its float32 rate.  GPUs with full-rate

@@ -1431,8 +1431,8 @@ the progenitor orbit. Whole streams timed through
 `create_particle_spray_stream` and `run_restricted_nbody` on both backends,
 on another orbit in the same host (without the subhalos; about twice the
 force evaluations per particle), are in
-[fast_sims.md](fast_sims.md#timing): 115 s in Agama against 10.2 s
-(float64) and 2.6 s (float32 expansions) for 10 000 particles.
+[fast_sims.md](fast_sims.md#timing): 115 s in Agama against 5.6 s
+(float64) and 1.6 s (float32 expansions) for 10 000 particles.
 
 What sets the time:
 
@@ -1445,6 +1445,12 @@ What sets the time:
   602 expansion snapshots. Below about 10 000 orbits in a cheap potential,
   `agama.orbit` is faster; for a halo population with a few very costly
   orbits near the centre, below about 30 000 (next point).
+  `orbit` always runs on the GPU. The stream generators of
+  [`fast_sims`](fast_sims.md#single-orbits-on-the-cpu) need single orbits
+  in a `PotentialGPU` (a progenitor, a perturber) and integrate those on one
+  CPU thread instead, with the same kernel source compiled for the host
+  (the private `agama_helper._orbit_host`): 17 ms against 3 s on a GPU
+  thread for a 5 Gyr orbit in the m12i host.
 - **About 10 000 orbits.** The GPU is not yet full, and the call takes as
   long as its longest orbit does on one thread (about 0.5 ms per force
   evaluation in the m12i host potential in float64 for a single orbit, and

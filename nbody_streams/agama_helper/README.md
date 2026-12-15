@@ -372,6 +372,7 @@ agama_helper/
   _analytic_potentials.py           <- analytic GPU potentials
   _spheroid.py                      <- Spheroid with time-dependent axis ratios / normalisation
   _orbit.py, _orbit_kernel.cu       <- orbit(): GPU orbit integration in a PotentialGPU (ports of Agama's DPRKN8 / DOP853)
+  _orbit_host.py                    <- the same kernel compiled for the CPU (g++, ctypes): single orbits for fast_sims
   _load.py                          <- load_agama_potential / load_agama_evolving_potential (cpu + gpu= flag)
   _coefs.py                         <- MultipoleCoefs / CylSplineCoefs (optional time axis), readers, stack_coefs
   _io.py                            <- HDF5 archive I/O, temp-file helpers, source resolution
@@ -391,6 +392,7 @@ agama_helper/
     test_series.py                  <- coefficient time axis: stacking, round-trips, validation
     test_comoving_host.py           <- FIRE rotation, centre splines, centre-acceleration table (CPU == GPU == .ini)
     test_orbit.py                   <- orbit(): kernel potential == .force(), steps == Agama's, accuracy, Evolving, rotating frame
+    test_orbit_host.py              <- CPU build of the orbit kernel == GPU build (forces, orbits), host copies, cache, no compiler
     test_fit_multipole.py           <- fit_multipole_gpu against Agama's fit of the same particles
     test_fit_cylspline.py           <- fit_cylspline_gpu against Agama's fit of the same particles
   tech_err.md                       <- architecture decisions and precision notes

@@ -33,16 +33,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an `agama.Potential` (CPU, as before) or as a `PotentialGPU`, and run where
   the host lives; `backend='auto' | 'cpu' | 'gpu'` states the intent and
   raises a `TypeError` on a mismatch. On the GPU the progenitor, the perturber
-  and all particles are integrated by `nbs.orbit`, the tidal tensor is a
-  4th-order finite difference of the force, and restricted N-body keeps the
-  particles on the device (refit by `fit_multipole_gpu(lmax=0)`). Arguments,
+  and all particles are integrated by the kernel of `nbs.orbit`, the tidal
+  tensor is a 4th-order finite difference of the force, and restricted N-body
+  keeps the particles on the device (refit by `fit_multipole_gpu(lmax=0)`).
+  The single orbits (progenitor, perturber) run on one CPU thread, through
+  the same kernel source compiled for the host with `$CXX` or `g++` on first
+  use and cached (`$NBODY_STREAMS_CACHE`, else `~/.cache/nbody_streams`): a
+  GPU thread needs seconds for one orbit in an expensive host. Without a
+  compiler they run on a GPU thread, after one warning. In restricted N-body
+  the progenitor's trajectory is a `'dprkn8'` orbit like the others, and the
+  number of potential updates is still the `'dop853'` step count of that
+  orbit divided by `step_size`. Arguments,
   defaults and outputs are unchanged. Spray particles agree with the CPU path
   to 3e-5 kpc (median) in an analytic host; restricted N-body agrees
   statistically. On an RTX 3080 Laptop against 16 CPU threads, 1e5 spray
-  particles take 0.65 s against 4.2 s in an NFW + Miyamoto-Nagai host, and
-  1e4 particles take 10 s (2.6 s with float32 expansions) against 115 s in a
-  301-snapshot Multipole + CylSpline host. Below about 1e4 particles in an
-  analytic host the CPU is faster. See `docs/fast_sims.md`.
+  particles take 0.53 s against 4.2 s in an NFW + Miyamoto-Nagai host, and
+  1e4 particles take 5.6 s (1.6 s with float32 expansions) against 115 s in a
+  301-snapshot Multipole + CylSpline host. At 1e3 particles in an analytic
+  host the two are level. See `docs/fast_sims.md`.
 - **Several species in `run_restricted_nbody`.** `masses=` (one per particle)
   or `species=` (a list of `Species`, as for `run_simulation`) describe the
   rows of `xv_init`: the satellite potential is refitted from every particle
