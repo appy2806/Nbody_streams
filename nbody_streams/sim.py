@@ -283,6 +283,13 @@ def run_simulation(
             f"phase_space must be shape (N, 6), got {phase_space.shape}"
         )
 
+    _bad = ~np.isfinite(phase_space).all(axis=1)
+    if _bad.any():
+        raise FloatingPointError(
+            f"phase_space has non-finite values in {int(_bad.sum())} of "
+            f"{phase_space.shape[0]} rows (first: row {int(np.argmax(_bad))}); "
+            "check the initial conditions")
+
     _validate_species(phase_space, species)
 
     if dynamical_friction and external_potential is None:

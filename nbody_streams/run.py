@@ -144,6 +144,17 @@ NBODY_UNITS = {
 # ACCELERATION COMPUTATION FUNCTIONS
 # ==========================================================================
 
+
+def _check_finite(xv, step, time):
+    """Stop a run whose particles went NaN/inf instead of writing NaN snapshots.
+    Checked where a snapshot is already on the host, so it adds no GPU sync."""
+    bad = ~np.isfinite(xv).all(axis=1)
+    if bad.any():
+        raise FloatingPointError(
+            f"non-finite positions/velocities for {int(bad.sum())} particles at "
+            f"step {step}, t={time:.6e}; check the initial conditions, dt and "
+            "the external potential")
+
 def _is_gpu_potential(pot) -> bool:
     """Return True when *pot* is a PotentialGPU family object (stays on GPU)."""
     try:
@@ -667,6 +678,7 @@ def run_nbody_gpu(
             if save_snapshots:
                 with io_clock:
                     xv_cpu = np.hstack([cp.asnumpy(pos_gpu), cp.asnumpy(vel_gpu)])
+                    _check_finite(xv_cpu, current_step, time)
                     _save_snapshot(xv_cpu, snapshot_counter, time, output_path,
                                    **_snap_kwargs)
                     _update_snapshot_times(output_path, snapshot_counter, time)
@@ -1130,6 +1142,7 @@ def run_nbody_cpu(
         while snapshot_counter < len(snapshot_steps) and current_step >= snapshot_steps[snapshot_counter]:
             if save_snapshots:
                 with io_clock:
+                    _check_finite(xv, current_step, time)
                     _save_snapshot(xv, snapshot_counter, time, output_path, **_snap_kwargs)
                     _update_snapshot_times(output_path, snapshot_counter, time)
                 if verbose:
