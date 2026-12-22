@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-21
+
 ### Added
 
 - **`nbs.orbit` (`agama_helper.orbit`): orbit integration on the GPU** in any
@@ -68,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Python 3.14 is supported** (`python_requires = >=3.8, <3.15`). numba,
+  CuPy, numpy, scipy and h5py all ship cp314 wheels; the test suite passes
+  on 3.14 with and without Agama. 3.15 stays out until h5py ships wheels.
 - **`run_restricted_nbody(save_rate=1)['bound_mass']`** is now the bound mass
   at `time_end` (one value). It used to be a ragged `(times, bound_mass)`
   tuple of the internal update history. All other outputs of the CPU path are
@@ -79,6 +84,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grid-only work for each snapshot. Results are bit-identical.
 
 ### Fixed
+
+- **Non-finite particles stop a run.** `run_simulation` raises
+  `FloatingPointError` for NaN/inf initial conditions (naming the first bad
+  row), and the GPU direct and CPU backends raise it when a snapshot about to
+  be written holds non-finite positions or velocities (the GPU tree already
+  aborted on NaN forces). Checked only where the data is already on the
+  host, so it costs no GPU synchronisation.
+- **`run_nbody_gpu` with a `PotentialGPU` host no longer needs Agama.** It
+  raised `ImportError` whenever Agama was missing, although a GPU host never
+  uses it; it now only checks that the host has a `force()` method (as the
+  GPU tree already did).
 
 - **`MultipolePotentialGPU` beyond the radial grid, and near its ends.**
   Every harmonic now continues as a power law inside the first and beyond the
@@ -1047,7 +1063,6 @@ package; `agama` is an optional extra; `pandas` is only needed for
 ### Planned
 
 - [ ] `feat-cuda_kernel`: RawKernel → RawModule, `kernels.cu`, CUDA 13 double4 workaround
-- [ ] Adaptive time-stepping
 - [ ] Additional integrators (RK4, Hermite)
 - [ ] `agama_helper`: CylSpline analysis methods (power spectra analogous to `radial_power`)
 - [ ] `agama_helper`: `_xmc.py` for XMC simulation potential conventions
