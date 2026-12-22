@@ -16,6 +16,7 @@ from nbody_streams import run_simulation, Species, make_plummer_sphere
 - [make_plummer_sphere](#make_plummer_sphere)
 - [Backend dispatch table](#backend-dispatch-table)
 - [PerformanceWarning](#performancewarning)
+- [Timestepping: considered and not pursued](#timestepping-considered-and-not-pursued)
 
 ---
 
@@ -391,3 +392,41 @@ from nbody_streams import (
     utils, coords, fast_sims, viz, agama_helper,
 )
 ```
+
+## Timestepping: considered and not pursued
+
+`run_simulation` uses one fixed global `dt` for the whole run. Pick it with the
+`nbody-sim-campaigns` planner (`nbsim.py plan`), which sets
+`dt = min(c_v eps / v_esc(0), 0.03 sqrt(eps / a(eps)), 0.005 r_peri / v_peri)`
+from an energy budget. Non-finite initial conditions, or particles that go
+NaN/inf during a run, stop it with `FloatingPointError`.
+
+**Adaptive global dt (tested December 2026, removed).** A power-of-two global
+step with `dt = min_i sqrt(2 eta eps / |a_i|)` (plus an optional host term),
+growing only on aligned sync points, was built and swept on an L40 (archived
+as the git tag `archive/adaptive-dt`). It saved almost nothing:
+
+| case (1e5 particles, GPU tree) | eta | force evaluations vs fixed dt at the finest level |
+|---|---|---|
+| isolated GC, 1e5 Msun, a = 5 pc, eps = 0.2 pc | 0.005-0.05 | x1.00 (one level for the whole run) |
+| Plummer dwarf 1e9 Msun, 60 -> 10 kpc orbit in a 1e12 Msun Hernquist host | 0.05 / 0.02 / 0.01 / 0.005 | x1.01 / 1.02 / 1.06 / 1.07 |
+
+A global step is set by the densest particles, the satellite's core, and the
+core barely changes along the orbit, so the host's pericentre never binds. This
+holds at 1M+ particles too (smaller eps only lowers the core's step). It would
+pay off only if the core itself changes a lot: full disruption (dt could grow,
+but only once the bound remnant is gone) or core collapse (dt must shrink:
+accuracy, not speed). Neither justifies the extra code; choose a fixed dt for
+the run's most demanding phase instead. Reading the criterion each step also
+stalls the GPU queue unless it is read one step late.
+
+**Per-particle block timesteps (GADGET-4, GIZMO).** These are where real
+speedups come from (a few core particles on short steps, the rest long), but
+only with a tree that is reused between rebuilds and walked for active
+particles only. GIZMO's Kokkos GPU tree does this: active-only walks, node
+drift and incremental moment refresh between rebuilds, and a rebuild only
+after about 1% of N force updates (`TreeRebuild_ActiveFraction = 0.01`), with
+KDK on power-of-two bins (not time-symmetric). The `tree_gpu` code here
+(Bonsai-derived) rebuilds the tree and walks every particle in groups of up to
+`ncrit` on every call, so block steps would save nothing without a tree
+rewrite of that kind. Not pursued.
