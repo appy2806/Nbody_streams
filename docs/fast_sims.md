@@ -607,7 +607,7 @@ same seed on both backends so particles pair one to one):
   too: it matched float64 at the chaos floor (clusters) or to ~1e-5
   (dwarfs). The gain there is small at ~1e5 particles (3-5%, self-gravity
   dominates the step) and larger for small-N runs and expensive hosts.
-  Keep float64 for reference and validation runs.
+  Validation runs do not need float64 either.
 - **The single orbits belong on the CPU thread** (the default): the
   progenitor's rewind was ~2.5% of a stream's wall time even with 80
   perturbers; the particles on the GPU are the cost.
