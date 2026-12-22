@@ -577,6 +577,48 @@ How to read these numbers:
   slower on both the CPU and the GPU, with the same ratios (1e5 spray
   particles in the analytic host: 5.9 s against 0.96 s).
 
+### Stream campaigns: backend and precision
+
+Measured December 2026 on the 40 m12i GCs with the most subhalo encounters
+(44-80 moving NFW perturbers each, evolving Multipole + CylSpline host with
+its centre's acceleration, King progenitor, 1e4 particles, `time_total=5.1`,
+same seed on both backends so particles pair one to one):
+
+- **Use the GPU backend.** A stream took 3-5 s on the RTX 3080 Laptop GPU
+  against ~200 s for Agama on 16 threads (and 234 s with 100 perturbers).
+  Agama threads each stream over all cores, so even perfect scaling to a
+  128-core node (~25 s per stream) stays several times slower than one
+  laptop GPU. The 40 streams took 138 s (float32) / 207 s (float64) in
+  total; all ~5000 streams of the catalogue would be ~4-7 GPU-hours.
+- **The GPU matches Agama.** Median particle offset 1.1e-3 kpc (99th
+  percentile 0.024 kpc), widths to ~4e-4, density along the stream to ~1%,
+  no NaN particles.
+- **Build the host and perturbers in float32** (`precision='float32'`)
+  for stream campaigns on GPUs with slow float64 (consumer and most
+  workstation cards). The integrator state stays float64, so only the force
+  evaluation changes. float32 against float64: forces equal to Agama to the
+  same digits everywhere (centre, z axis, near subhalos); particle offsets
+  3e-4 kpc, below the GPU-vs-Agama difference; length, width and velocity
+  dispersion to 4 significant figures; Wasserstein disturbance metrics
+  within 1-4%, the size of a CPU rerun. Speed-up 1.5x per stream at 1e4
+  particles and 3.5x at 1e5. On GPUs with full-rate float64 (H100, H200)
+  expect ~1.2-1.5x (not measured); float64 costs little there.
+- **Keep float64 for N-body runs** (`run_simulation` with a host): there a
+  float32 host saved only 3-5% of wall time.
+- **The single orbits belong on the CPU thread** (the default): the
+  progenitor's rewind was ~2.5% of a stream's wall time even with 80
+  perturbers; the particles on the GPU are the cost.
+- **Building the perturbers:** one `PotentialGPU(type='NFW', mass=1,
+  scaleRadius=1, center=(t, xyz), scale=(t, M, r_s))` per perturber, added
+  to the host in one flat composite (0.2 s for ~60 perturbers). The centre's
+  acceleration loads from its INI or table, never from an `agama.Potential`
+  (see agama_helper).
+- **CuPy setup in a conda env:** if kernels fail with "Failed to find CUDA
+  headers", set `CUDA_PATH` to the env's `targets/x86_64-linux`; if nvcc then
+  fails with a newer conda gcc, point it at the system compiler
+  (`NVCC="nvcc -ccbin /usr/bin/g++"` or `NVCC_PREPEND_FLAGS="-ccbin
+  /usr/bin/g++-13"`).
+
 ---
 
 ## Perturber potential
