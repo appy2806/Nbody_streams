@@ -603,8 +603,11 @@ same seed on both backends so particles pair one to one):
   within 1-4%, the size of a CPU rerun. Speed-up 1.5x per stream at 1e4
   particles and 3.5x at 1e5. On GPUs with full-rate float64 (H100, H200)
   expect ~1.2-1.5x (not measured); float64 costs little there.
-- **Keep float64 for N-body runs** (`run_simulation` with a host): there a
-  float32 host saved only 3-5% of wall time.
+- **N-body runs** (`run_simulation` with a host) can use a float32 host
+  too: it matched float64 at the chaos floor (clusters) or to ~1e-5
+  (dwarfs). The gain there is small at ~1e5 particles (3-5%, self-gravity
+  dominates the step) and larger for small-N runs and expensive hosts.
+  Keep float64 for reference and validation runs.
 - **The single orbits belong on the CPU thread** (the default): the
   progenitor's rewind was ~2.5% of a stream's wall time even with 80
   perturbers; the particles on the GPU are the cost.
