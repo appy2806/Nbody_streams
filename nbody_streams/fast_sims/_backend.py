@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from .._constants import G_DEFAULT
 from ._common import (
     AGAMA_AVAILABLE,
     _agama_orbit,
@@ -37,7 +38,7 @@ from ._common import (
 )
 
 # Agama's G for (Msun, kpc, km/s); the GPU backend must not need Agama for it.
-_G_KPC_KMS_MSUN = 4.30091727067736e-06
+_G_KPC_KMS_MSUN = G_DEFAULT
 
 # The GPU backend integrates single orbits on the CPU when the host build of
 # the orbit kernel is available.  False (or NBODY_STREAMS_CPU_ORBITS=0 in the

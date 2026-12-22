@@ -60,8 +60,10 @@ import numpy as np
 # code path is touched (see _cupy.py).
 
 try:
+    from .._constants import G_DEFAULT as _G_AGAMA
     from ._cupy import cp, require_cupy
 except ImportError:                             # direct script execution
+    from nbody_streams._constants import G_DEFAULT as _G_AGAMA
     from _cupy import cp, require_cupy          # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -173,7 +175,6 @@ def _get_cylspl_kernel(name: str) -> cp.RawKernel:
 # Physical constants (Agama units: Msol, kpc, km/s)
 # ---------------------------------------------------------------------------
 
-_G_AGAMA  = 4.30091727067736e-06                  # kpc (km/s)^2 Msol^-1
 _INV_4PIG = 1.0 / (4.0 * math.pi * _G_AGAMA)      # Msol kpc^-1 (km/s)^-2
 
 _THREADS_PER_BLOCK = 256

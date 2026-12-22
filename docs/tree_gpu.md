@@ -226,7 +226,7 @@ evaluations through `tree_gravity_gpu`.
 | `ncrit` | int | Walk group size. Default 64. |
 | `level_split` | int | Unused; accepted for backward compatibility (groups are cut from tree cells, see Phase 3). Default 5. |
 | `step_timeout_s` | float | Seconds before the watchdog fires `KeyboardInterrupt` for a hanging CUDA kernel. Default 60. |
-| `external_potential` | `agama.Potential` or None | External time-varying potential (requires Agama). |
+| `external_potential` | potential object or None | External time-varying potential: `agama.Potential`, `PotentialGPU`, or [your own host](run.md#your-own-host-potential). |
 | `external_update_interval` | int | Evaluate external potential every N steps. Default 1. |
 | `output_dir` | str | Snapshot output directory. Default `'./output'`. |
 | `save_snapshots` | bool | Write HDF5 snapshots. Default True. |

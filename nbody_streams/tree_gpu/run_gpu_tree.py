@@ -42,12 +42,6 @@ except ImportError:
     _CUPY_OK = False
 
 try:
-    import agama as _agama
-    _AGAMA_OK = True
-except ImportError:
-    _AGAMA_OK = False
-
-try:
     # Plain tqdm (not tqdm.auto): the auto backend picks a notebook widget that
     # often renders nothing on JupyterHub-over-browser sessions. The terminal
     # bar works reliably everywhere.
@@ -69,6 +63,7 @@ try:
 except ImportError:
     from nbody_streams.species import Species, _build_particle_arrays  # type: ignore[no-redef]
 
+from .._external import _HostForce
 from ._force import tree_gravity_gpu, TreeGPU, G_DEFAULT, _max_n, _IDX_CAP, get_memory_fraction
 
 # GPU memory the integrator allocates per particle beyond what the TreeGPU
@@ -243,8 +238,8 @@ def run_nbody_gpu_tree(
     step_timeout_s : float, optional
         Seconds before the watchdog fires a KeyboardInterrupt for a hanging
         CUDA kernel.  Default 60.
-    external_potential : agama.Potential, optional
-        External time-varying potential (Agama).  Evaluated once per timestep
+    external_potential : agama.Potential, PotentialGPU or ExternalPotential, optional
+        External time-varying potential.  Evaluated once per timestep
         (or every ``external_update_interval`` steps) and added to tree forces.
 
         .. note:: **Dynamical friction is not included.**
@@ -299,8 +294,8 @@ def run_nbody_gpu_tree(
         If CuPy is not installed.
     FileExistsError
         If snapshot files already exist and ``overwrite=False``.
-    NotImplementedError
-        If an external potential is requested but Agama is not installed.
+    TypeError
+        If ``external_potential`` has no usable ``force()`` method.
     ValueError
         If N particles do not fit in 80% of the free GPU memory (tree plus
         integrator arrays; see docs/tree_gpu.md, "GPU memory layout") or
@@ -308,6 +303,8 @@ def run_nbody_gpu_tree(
     """
     if not _CUPY_OK:
         raise ImportError("CuPy is required for run_nbody_gpu_tree.")
+
+    host = _HostForce(external_potential) if external_potential is not None else None
 
     # ── Build mass / softening from species if provided ───────────────────────
     if species is not None:
@@ -351,22 +348,6 @@ def run_nbody_gpu_tree(
                     f"{[f.name for f in existing]}. "
                     "Pass overwrite=True to delete them, or continue_run=True to resume."
                 )
-
-    # ── External potential ────────────────────────────────────────────────────
-    def _is_gpu_potential(pot) -> bool:
-        """True when pot is a PotentialGPU family object (no CPU round-trip needed)."""
-        try:
-            from ..agama_helper._potential import _GPUPotBase
-            return isinstance(pot, _GPUPotBase)
-        except ImportError:
-            return False
-
-    if external_potential is not None and not _AGAMA_OK and not _is_gpu_potential(external_potential):
-        raise NotImplementedError(
-            "external_potential requires Agama (or a PotentialGPU from nbody_streams.agama_helper). "
-            "Install Agama with: "
-            "pip install agama @ git+https://github.com/GalacticDynamics-Oxford/Agama.git"
-        )
 
     # ── GPU arrays: float64 integrator state, float32 tree inputs ─────────────
     mass_f32 = cp.asarray(masses, dtype=cp.float32)
@@ -447,22 +428,6 @@ def run_nbody_gpu_tree(
         PE = 0.5 * float(cp.sum(mass_f64 * phi_.astype(cp.float64)))
         return KE, PE
 
-    def _ext_acc(pos_: cp.ndarray, t_: float) -> cp.ndarray | None:
-        """Evaluate external acceleration for either agama.Potential or PotentialGPU.
-
-        PotentialGPU: force() accepts a CuPy array directly — no host transfer.
-        agama.Potential: positions moved to CPU, result brought back to GPU.
-        Both paths take and return float64 CuPy arrays (absolute positions).
-        """
-        if external_potential is None:
-            return None
-        if _is_gpu_potential(external_potential):
-            # PotentialGPU: stays on GPU entirely
-            return cp.asarray(external_potential.force(pos_, t=t_), dtype=cp.float64)
-        # agama.Potential: CPU round-trip
-        return cp.asarray(external_potential.force(cp.asnumpy(pos_), t=t_),
-                          dtype=cp.float64)
-
     def _self_gravity(pos_: cp.ndarray, centre_: cp.ndarray):
         """Tree self-gravity on float32 positions relative to ``centre_``.
 
@@ -535,7 +500,7 @@ def run_nbody_gpu_tree(
         return extra if acc_ext_ is None else acc_ext_ + extra
 
     # Total acceleration (float64), updated in place every step.
-    _acc_ext = _ext_acc(pos, t_now)
+    _acc_ext = host.gpu(pos, t_now) if host is not None else None
     acc = acc_self.astype(cp.float64)
     a_ext = _ext_total(_acc_ext, t_now)
     if a_ext is not None:
@@ -585,8 +550,8 @@ def run_nbody_gpu_tree(
                 acc_self, phi, centre = _self_gravity(pos, centre)
 
             # External potential
-            if external_potential is not None and current_step % external_update_interval == 0:
-                _acc_ext = _ext_acc(pos, t_now)
+            if host is not None and current_step % external_update_interval == 0:
+                _acc_ext = host.gpu(pos, t_now)
 
             # Extra non-conservative forces (e.g. dynamical friction).
             a_ext = _ext_total(_acc_ext, t_now)

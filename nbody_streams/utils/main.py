@@ -25,6 +25,7 @@ from typing import Any, Callable, Union
 
 import numpy as np
 
+from .._constants import G_DEFAULT
 from ._validation import (
     validate_masses,
     validate_nbins,
@@ -98,8 +99,6 @@ __all__ = [
     "iterative_unbinding",
 ]
 
-# Default gravitational constant (kpc, km/s, Msun)
-G_DEFAULT = 4.300917270069976e-06
 
 
 # --- 1. Grid / binning helpers ---

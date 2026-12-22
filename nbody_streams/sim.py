@@ -87,14 +87,16 @@ def run_simulation(
           ``nbody_streams/tree_gpu/``).
 
         Default: ``'direct'``.
-    external_potential : agama.Potential or PotentialGPU or None, optional
-        Time-varying external potential.  Two backends are supported:
+    external_potential : agama.Potential, PotentialGPU, ExternalPotential or None, optional
+        Time-varying external potential:
 
         * **agama.Potential** — standard Agama C++ potential; evaluated on
           CPU with host<->device position transfers on the GPU paths.
         * **PotentialGPU** (``nbody_streams.agama_helper.PotentialGPU``) —
           GPU-native potential; force is evaluated directly on the GPU array
           with no host transfer.  Requires CuPy + nvcc.
+        * **Your own host** — a subclass of ``nbody_streams.ExternalPotential``,
+          or any object with a ``force(xyz, t)`` method.
 
         Default: ``None``.
     dynamical_friction : bool, optional

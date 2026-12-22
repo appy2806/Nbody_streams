@@ -25,14 +25,14 @@ from typing import Callable
 import numpy as np
 from scipy import special
 
+from ._constants import G_DEFAULT as _G
+
 try:
     import agama
     agama.setUnits(mass=1, length=1, velocity=1)
     _AGAMA_OK = True
-    _G = agama.G  # kpc (km/s)^2 M_sun^-1
 except ImportError:
     _AGAMA_OK = False
-    _G = 4.300917270069976e-6  # fallback constant
 
 __all__ = [
     "compute_sigma_r",

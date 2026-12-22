@@ -60,13 +60,14 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg.lapack import dposv, dpotrf, dpotrs
 
+from .._constants import G_DEFAULT
 from ._cupy import cp, require_cupy
 from ._coefs import MultipoleCoefs
 
 __all__ = ["fit_multipole_gpu"]
 
 #: ``agama.G`` for (Msun, kpc, km/s), the units ``agama_helper`` sets at import.
-G_AGAMA = 4.30091727067736e-06
+G_AGAMA = G_DEFAULT
 
 
 def _agama_mass_unit(G: float) -> float:

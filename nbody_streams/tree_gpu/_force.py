@@ -44,11 +44,11 @@ try:
 except ImportError:
     raise ImportError("CuPy is required for tree_gpu.py")
 
+from .._constants import G_DEFAULT
 from .._recentre import to_float32_relative_soa
 
 __all__ = ["tree_gravity_gpu", "TreeGPU", "cuda_alive"]
 
-G_DEFAULT = float(4.3009173e-06)  # kpc (km/s)^2 / Msun
 
 # ---------------------------------------------------------------------------
 # cuda_alive() — lightweight CUDA context health check via ctypes

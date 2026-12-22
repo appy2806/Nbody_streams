@@ -60,8 +60,10 @@ from typing import Literal, Union
 import warnings
 
 try:
+    from ._constants import G_DEFAULT
     from ._recentre import to_float32_relative, estimate_centre
 except ImportError:  # imported as a top-level module
+    from _constants import G_DEFAULT
     from _recentre import to_float32_relative, estimate_centre
 
 try:
@@ -91,8 +93,6 @@ except ImportError:
 # CONSTANTS AND TYPE DEFINITIONS
 # ============================================================================
 
-# Default gravitational constant (kpc, km/s, Msun units)
-G_DEFAULT = 4.300917270069976e-06 # double precision value for accuracy, but we will use float32 in GPU kernel for performance
 # Kernel type mapping
 KERNEL_TYPES = Literal['newtonian', 'plummer', 'dehnen_k1', 'dehnen_k2', 'spline']
 

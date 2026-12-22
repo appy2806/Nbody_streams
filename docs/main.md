@@ -116,7 +116,7 @@ result = run_simulation(
 | `G` | `float` | `4.300917e-6` | Gravitational constant |
 | `architecture` | `'cpu'` or `'gpu'` | `'gpu'` | Compute backend |
 | `method` | `'direct'` or `'tree'` | `'direct'` | Gravity solver |
-| `external_potential` | `agama.Potential` or `None` | `None` | Optional external time-varying potential (Agama). The host is treated as a smooth field; granularity-driven scattering is absent unless `dynamical_friction=True` |
+| `external_potential` | potential object or `None` | `None` | Optional external time-varying potential: `agama.Potential`, `PotentialGPU`, or [your own host](run.md#your-own-host-potential). The host is treated as a smooth field; granularity-driven scattering is absent unless `dynamical_friction=True` |
 | `dynamical_friction` | `bool` | `False` | Apply Chandrasekhar DF to the satellite centre of mass. Requires `external_potential` (raises `ValueError` otherwise). When enabled, builds a DF closure via `_chandrasekhar.make_df_force_extra` and passes it as `force_extra`. Tunable via the `df_*` kwargs below |
 | `output_dir` | `str` | `'./output'` | Directory for snapshot and restart files |
 | `save_snapshots` | `bool` | `True` | Write HDF5 snapshots to disk |

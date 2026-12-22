@@ -200,6 +200,7 @@ any size in hosts built from Multipole / CylSpline expansions; see
 | Notebook | Shows |
 |---|---|
 | [`run_simulation`](examples/run_simulation.ipynb) | Species, single- and multi-species runs, reading snapshots |
+| [`custom_potential`](examples/custom_potential.ipynb) | Your own host potential (`ExternalPotential`): a spinning harmonic trap in CuPy, checked against a test particle |
 | [`stream_Nbody`](examples/stream_Nbody.ipynb) | A globular cluster (the AAU progenitor) disrupting in a Milky Way + LMC host: mass-loss rates, stripping times, stream morphology |
 | [`MW_LMC_evolv`](examples/MW_LMC_evolv.ipynb) | A moving LMC and the Milky Way's reflex motion as time-dependent potentials |
 | [`coef_time_axis`](examples/coef_time_axis.ipynb) | BFE coefficient time series and evolving cosmological hosts |

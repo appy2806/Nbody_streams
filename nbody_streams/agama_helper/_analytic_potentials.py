@@ -23,7 +23,7 @@ All classes expose:
     .from_agama(pot)        -> class method: build from agama.Potential object
 
 Units: Agama convention --- mass=Msol, length=kpc, velocity=km/s.
-    G = 4.30091727067736e-06  kpc (km/s)^2 / Msol
+    G = nbody_streams.G_DEFAULT  kpc (km/s)^2 / Msol
 
 Note on King and Spheroid:
     These are materialised as Multipole expansions by Agama at construction time.
@@ -49,15 +49,16 @@ import numpy as np
 # placeholders that raise a descriptive ImportError when first called, so the
 # module still imports on CPU-only installs.
 try:
+    from .._constants import G_DEFAULT as _G
     from ._cupy import cp
 except ImportError:                             # direct script execution
+    from nbody_streams._constants import G_DEFAULT as _G
     from _cupy import cp                        # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Physical constants
 # ---------------------------------------------------------------------------
 
-_G       = 4.30091727067736e-06 # kpc (km/s)^2 / Msol
 _INV_4PIG = 1.0 / (4.0 * math.pi * _G)
 
 
@@ -180,8 +181,8 @@ class _AnalyticBase(_GPUPotBase):
 
     Inherits ``__add__`` / ``__radd__`` composition from ``_GPUPotBase`` so that
     ``isinstance(pot, _GPUPotBase)`` returns True for every GPU potential class —
-    analytic or BFE — enabling a single ``_is_gpu_potential()`` check in run.py
-    and tree_gpu without needing to enumerate both base classes.
+    analytic or BFE — enabling a single ``_is_gpu_potential()`` check in
+    ``_external.py`` without needing to enumerate both base classes.
 
     Subclasses either set ``_kernels = (phi, force, deriv, rho)`` (from
     ``_make_kernels``) and call ``_set_params``, or override the hooks

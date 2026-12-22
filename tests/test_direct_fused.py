@@ -16,6 +16,7 @@ import pytest
 
 cp = pytest.importorskip("cupy")
 
+from nbody_streams import G_DEFAULT
 from nbody_streams.fields import (
     compute_nbody_forces_gpu, _direct_forces_gpu_soa, KERNEL_MAP, _PRECISION_MAP,
 )
@@ -42,7 +43,7 @@ def test_soa_hot_path_matches_public(precision, pos_dtype):
     ref = compute_nbody_forces_gpu(pos, cp.asarray(m, dtype=dt), cp.asarray(h, dtype=dt),
                                    precision=precision, kernel='spline', return_cupy=True)
     ax, ay, az = _direct_forces_gpu_soa(pos, cp.asarray(m, dtype=dt), cp.asarray(h, dtype=dt),
-                                        4.300917270069976e-06, precision, KERNEL_MAP['spline'])
+                                        G_DEFAULT, precision, KERNEL_MAP['spline'])
     got = cp.stack([ax, ay, az], axis=1)
     assert got.dtype == ref.dtype
     np.testing.assert_array_equal(cp.asnumpy(got), cp.asnumpy(ref))

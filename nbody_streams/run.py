@@ -36,6 +36,8 @@ try:
     )
     from .nbody_io import _save_snapshot, _save_restart, _load_restart, _update_snapshot_times, _IOClock
     from .species import Species
+    from ._external import _HostForce
+    from ._constants import G_DEFAULT
 except ImportError as e:
     print(e)
     from fields import (
@@ -45,6 +47,8 @@ except ImportError as e:
     )
     from nbody_io import _save_snapshot, _save_restart, _load_restart, _update_snapshot_times, _IOClock
     from species import Species
+    from _external import _HostForce
+    from _constants import G_DEFAULT
 
 try:
     import cupy as cp
@@ -110,8 +114,6 @@ except ImportError:
 # CONSTANTS AND TYPE DEFINITIONS
 # ============================================================================
 
-# Default gravitational constant (kpc, km/s, Msun units)
-G_DEFAULT = 4.300917270069976e-06 # double precision value for accuracy, but we will use float32 in GPU kernel for performance
 # Kernel type mapping
 KERNEL_TYPES = Literal['newtonian', 'plummer', 'dehnen_k1', 'dehnen_k2', 'spline']
  
@@ -155,14 +157,6 @@ def _check_finite(xv, step, time):
             f"step {step}, t={time:.6e}; check the initial conditions, dt and "
             "the external potential")
 
-def _is_gpu_potential(pot) -> bool:
-    """Return True when *pot* is a PotentialGPU family object (stays on GPU)."""
-    try:
-        from .agama_helper._potential import _GPUPotBase
-        return isinstance(pot, _GPUPotBase)
-    except ImportError:
-        return False
-
 
 def _compute_accelerations_tree(
     pos_cpu: np.ndarray,
@@ -171,7 +165,7 @@ def _compute_accelerations_tree(
     theta: float,
     kernel: int,
     G: float,
-    external_potential: agama.Potential | None,
+    host: _HostForce | None,
     time: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -191,7 +185,7 @@ def _compute_accelerations_tree(
         Kernel type for pyfalcon.
     G : float
         Gravitational constant.
-    external_potential : agama.Potential | None
+    host : _HostForce | None
         External time-dependent potential.
     time : float
         Current simulation time.
@@ -214,8 +208,8 @@ def _compute_accelerations_tree(
     )
 
     # Add external potential if provided
-    if external_potential is not None:
-        acc += external_potential.force(pos_cpu, t=time)
+    if host is not None:
+        acc += host.cpu(pos_cpu, time)
 
     return acc, phi
 
@@ -226,7 +220,7 @@ def _compute_accelerations_cpu(
     G: float,
     kernel_type: str,
     nthreads: int | None,
-    external_potential: agama.Potential | None,
+    host: _HostForce | None,
     time: float,
 ) -> np.ndarray:
     """
@@ -246,7 +240,7 @@ def _compute_accelerations_cpu(
         Kernel type ('newtonian', 'plummer', 'spline', 'dehnen_k1', 'dehnen_k2').
     nthreads : int | None
         Number of threads for parallelization.
-    external_potential : agama.Potential | None
+    host : _HostForce | None
         External time-dependent potential.
     time : float
         Current simulation time.
@@ -267,8 +261,8 @@ def _compute_accelerations_cpu(
     )
     
     # Add external potential if provided
-    if external_potential is not None:
-        acc += external_potential.force(pos_cpu, t=time)
+    if host is not None:
+        acc += host.cpu(pos_cpu, time)
     return acc
 
 # ===========================================================================
@@ -328,7 +322,7 @@ def run_nbody_gpu(
     kernel : str, optional
         Force softening kernel. Options: 'newtonian', 'plummer', 'dehnen_k1',
         'dehnen_k2', 'spline'. Default: 'spline'.
-    external_potential : agama.Potential | None, optional
+    external_potential : agama.Potential, PotentialGPU, ExternalPotential or None, optional
         External time-dependent potential. Default: None.
 
         .. note:: **Dynamical friction is not included.**
@@ -410,7 +404,6 @@ def run_nbody_gpu(
     **Unit Consistency:**
     Ensure G matches your unit system. Common values:
     - kpc, km/s, Msun: G = 4.30092e-6
-    - kpc, Msun, Gyr: G = 4.302e-6
     - N-body units: G = 1.0
     
     Examples
@@ -457,10 +450,7 @@ def run_nbody_gpu(
     if masses.shape[0] != N:
         raise ValueError(f"masses must have length N={N}, got {masses.shape[0]}")
     
-    # A PotentialGPU host needs no Agama; an agama.Potential cannot exist without it.
-    if external_potential is not None and not callable(getattr(external_potential, "force", None)):
-        raise TypeError("external_potential must provide a force() method "
-                        "(an agama.Potential or a PotentialGPU)")
+    host = _HostForce(external_potential) if external_potential is not None else None
 
     output_path = Path(output_dir)
 
@@ -571,17 +561,12 @@ def run_nbody_gpu(
     def _accelerations(pos_, t_, step_, cached_):
         """Self-gravity (ax, ay, az) in the force precision, and the external
         acceleration (float64 (N,3) or None), recomputed every
-        ``external_update_interval`` steps.  Both backends of
-        ``external_potential`` are supported: a PotentialGPU stays on the GPU,
-        an agama.Potential gets a CPU round-trip."""
+        ``external_update_interval`` steps."""
         a_self = _direct_forces_gpu_soa(pos_, mass_force, soft_force, G, prec_key, kernel_id)
-        if external_potential is None:
+        if host is None:
             return a_self, None, None
         if step_ % external_update_interval == 0 or cached_ is None:
-            if _is_gpu_potential(external_potential):
-                cached_ = cp.asarray(external_potential.force(pos_, t=t_), dtype=cp.float64)
-            else:
-                cached_ = cp.asarray(external_potential.force(pos_.get(), t=t_), dtype=cp.float64)
+            cached_ = host.gpu(pos_, t_)
         return a_self, cached_, cached_
 
     def _close(a_self, a_ext, h, kick):
@@ -770,7 +755,7 @@ def run_nbody_cpu(
     time_end: float,
     dt: float,
     softening: float | np.ndarray,
-    G: float = 4.302e-6,
+    G: float = G_DEFAULT,
     method: str = "direct",
     theta: float = 0.6,
     kernel: int | str | None = None,
@@ -798,15 +783,15 @@ def run_nbody_cpu(
     masses : np.ndarray
         Particle masses, shape (N,).
     time_start : float
-        Starting time in Gyr | kpc/(km/s).
+        Starting time in kpc/(km/s).
     time_end : float
-        End time in Gyr | kpc/(km/s).
+        End time in kpc/(km/s).
     dt : float
-        Time step in Gyr | kpc/(km/s).
+        Time step in kpc/(km/s).
     softening : float | np.ndarray
         Gravitational softening length. Can be a single value or array of shape (N,).
     G : float, optional
-        Gravitational constant (default: 4.302e-6 kpc^3 / (Msun Gyr^2)).
+        Gravitational constant (default: 4.30092e-6 kpc (km/s)^2 / Msun).
     method : {'tree', 'direct'}, optional
         Gravity solver method (default: 'tree'):
         - 'tree': Fast tree algorithm via pyfalcon (good for >20K particles)
@@ -820,7 +805,7 @@ def run_nbody_cpu(
           Options: 'newtonian', 'plummer', 'spline', 'dehnen_k1', 'dehnen_k2'
     nthreads : int | None, optional
         Number of threads for parallelization (only for method='direct', default: None = auto).
-    external_potential : agama.Potential | None, optional
+    external_potential : agama.Potential, PotentialGPU, ExternalPotential or None, optional
         External time-dependent potential (default: None).
 
         .. note:: **Dynamical friction is not included.**
@@ -878,15 +863,9 @@ def run_nbody_cpu(
     The gravitational constant G must be consistent with your unit system. The default
     value assumes:
     - Positions in kpc
-    - Velocities in kpc/Gyr
+    - Velocities in km/s
     - Masses in Msun
-    - Time in Gyr
-    
-    Common unit systems and corresponding G values:
-    - **kpc, Msun, Gyr:** G = 4.302e-6 kpc^3 / (Msun Gyr^2)  [DEFAULT]
-    - **kpc, Msun, Myr:** G = 4.302 kpc^3 / (Msun Myr^2)
-    - **kpc, Msun, kpc/(km/s):** G = 4.30092e-6 kpc^3 / (Msun * (kpc/(km/s))^2)
-    - **pc, Msun, Myr:** G = 4.302e-3 pc^3 / (Msun Myr^2)
+    - Time in kpc/(km/s), about 0.978 Gyr
     
     If using an external_potential, ensure it uses the same unit system and G value.
     You can access agama's G value via `agama.G` if needed.
@@ -909,9 +888,6 @@ def run_nbody_cpu(
     ...                          softening=0.01, G=agama.G, 
     ...                          external_potential=pot)
     
-    >>> # Different unit system (kpc, Msun, Myr)
-    >>> final_state = run_nbody(phase_space, masses, 0.0, 100.0, 0.1, 
-    ...                          softening=0.01, G=4.302)
     """
     # Validate method
     if method not in ['tree', 'direct']:
@@ -954,6 +930,8 @@ def run_nbody_cpu(
             raise ValueError(
                 f"method='tree' kernel must be 0, 1, or 2, got {kernel!r}."
             )
+
+    host = _HostForce(external_potential) if external_potential is not None else None
 
     N = phase_space.shape[0]
     output_path = Path(output_dir)
@@ -1048,12 +1026,12 @@ def run_nbody_cpu(
     if method == 'tree':
         if verbose: print(f"Using tree method (theta={theta}, kernel={kernel})")
         acc_cpu, phi_cpu = _compute_accelerations_tree(
-            xv[:, :3], masses, softening, theta, kernel, G, external_potential, time
+            xv[:, :3], masses, softening, theta, kernel, G, host, time
         )
     else:  # method == 'direct'
         if verbose: print(f"Using direct method (kernel={kernel}, nthreads={nthreads})")
         acc_cpu = _compute_accelerations_cpu(
-            xv[:, :3], masses, softening, G, kernel, nthreads, external_potential, time
+            xv[:, :3], masses, softening, G, kernel, nthreads, host, time
         )
         phi_cpu = (compute_nbody_potential_cpu(xv[:, :3], masses, softening, G, kernel, nthreads)
                    if debug_energy else None)
@@ -1118,11 +1096,11 @@ def run_nbody_cpu(
         # Recompute accelerations (and phi for tree — free; for direct only at report steps)
         if method == 'tree':
             acc_cpu, phi_cpu = _compute_accelerations_tree(
-                xv[:, :3], masses, softening, theta, kernel, G, external_potential, time
+                xv[:, :3], masses, softening, theta, kernel, G, host, time
             )
         else:
             acc_cpu = _compute_accelerations_cpu(
-                xv[:, :3], masses, softening, G, kernel, nthreads, external_potential, time
+                xv[:, :3], masses, softening, G, kernel, nthreads, host, time
             )
             if debug_energy and step_i % _report_every == 0:
                 phi_cpu = compute_nbody_potential_cpu(

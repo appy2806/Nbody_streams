@@ -18,6 +18,7 @@ except ImportError:
 # Multi-species types and unified simulation entry point
 from .species import Species, PerformanceWarning
 from .sim import run_simulation
+from ._external import ExternalPotential
 
 # From .io
 from .nbody_io import ParticleReader
@@ -67,6 +68,7 @@ __all__ = [
     "Species",
     "PerformanceWarning",
     "run_simulation",
+    "ExternalPotential",
     # I/O
     "ParticleReader",
     # Low-level integration (backward compat)

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ExternalPotential`**: base class (or function wrapper) for users' own host
+  potentials in CPU and GPU runs. `architecture = "gpu"` gives `force()` CuPy
+  positions, without a host copy on GPU runs; `static = True` allows a
+  `force(xyz)` without a time. See "Your own host potential" in `docs/run.md`
+  and `examples/custom_potential.ipynb`.
+
+### Fixed
+
+- **One gravitational constant** (`_constants.py`), equal to `agama.G`, instead
+  of four values across modules. Results change for `run_nbody_cpu` called
+  without `G`: its default was 4.302e-6, 2.5e-4 too large, against 4.300917e-6
+  everywhere else (`run_simulation` always passed the right one). Other
+  defaults move by less than 1e-8. Wrong `G` values for Gyr and Myr units are
+  gone from its docstring.
+- **External potentials are called and checked in one place** (`_external.py`)
+  by the CPU, GPU direct and GPU tree integrators:
+  - a `force()` that returns anything but `(N, 3)` raises `ValueError`. Before,
+    `(3,)` was broadcast to all particles or read out of bounds, and `(3, N)`
+    ran with scrambled components on the GPU direct backend;
+  - a `force()` that modifies its input in place no longer changes the particle
+    positions on CPU runs;
+  - a `PotentialGPU`, or any `force()` returning CuPy, works on CPU runs;
+  - `force(xyz)` without a time argument is accepted if the host sets
+    `static = True`, and refused with a clear error otherwise;
+  - the GPU tree takes any object with a `force()` method without Agama
+    installed, as the other backends do.
+
 ## [2.4.1] - 2026-12-21
 
 ### Added
