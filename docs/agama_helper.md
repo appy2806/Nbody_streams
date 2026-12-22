@@ -1092,7 +1092,21 @@ than a constant one, independent of N — under 1 % at N ≥ 10⁶.
 **What is not supported.**  `UniformAccelerationGPU.from_agama()` and
 `PotentialGPU(<agama UniformAcceleration object>)` both raise: Agama does not
 expose the acceleration table through the Python object, so there is nothing to
-read back. Rebuild from the same array or file you gave Agama.
+read back (`agama.Potential.export()` writes only `type=UniformAcceleration`
+and `#other parameters are not stored`). This is by design, not a bug: a table
+re-sampled from `pot.force(0, 0, 0, t)` would only approximate Agama's spline,
+because its knots and time range are hidden too. Hand `PotentialGPU` the same
+input you gave Agama instead — the INI file works directly:
+
+```python
+agama.Potential("center_acceleration.ini")             # CPU
+PotentialGPU(file="center_acceleration.ini")           # GPU: reads the INI, follows file= to the table
+PotentialGPU(type="UniformAcceleration", file="center_acceleration.txt")  # equivalent
+PotentialGPU(agama.Potential("center_acceleration.ini"))  # TypeError, by design
+```
+
+For a composite (host + reflex term), build the GPU pieces separately and add
+them with `+`, or load the whole INI with `PotentialGPU(file=...)`.
 
 ### Accuracy (vs Agama CPU)
 
