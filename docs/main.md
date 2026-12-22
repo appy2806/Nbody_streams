@@ -403,8 +403,7 @@ NaN/inf during a run, stop it with `FloatingPointError`.
 
 **Adaptive global dt (tested December 2026, removed).** A power-of-two global
 step with `dt = min_i sqrt(2 eta eps / |a_i|)` (plus an optional host term),
-growing only on aligned sync points, was built and swept on an L40 (archived
-as the git tag `archive/adaptive-dt`). It saved almost nothing:
+growing only on aligned sync points, was built and swept on an L40. It saved almost nothing:
 
 | case (1e5 particles, GPU tree) | eta | force evaluations vs fixed dt at the finest level |
 |---|---|---|

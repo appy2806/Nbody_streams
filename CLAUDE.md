@@ -11,7 +11,7 @@ Rules:
 ## Timestepping decisions (do not reopen without new evidence)
 
 - Keep one fixed global dt. An adaptive global dt was built, swept and removed in
-  December 2026 (tag `archive/adaptive-dt`): x1.00-1.07 fewer force evaluations, because the
+  December 2026: x1.00-1.07 fewer force evaluations, because the
   satellite's core sets the step all the time. Do not re-add it.
 - Per-particle block timesteps need a tree that is reused between rebuilds and walked for
   active particles only (as in GIZMO's GPU tree). `tree_gpu` rebuilds and walks everything
