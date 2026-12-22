@@ -47,6 +47,8 @@ def _host(kind, precision):
         return PotentialGPU(type="NFW", mass=1e12, scaleRadius=15, precision=precision) \
             + PotentialGPU(type="MiyamotoNagai", mass=6e10, scaleRadius=3, scaleHeight=0.3,
                            precision=precision)
+    if not os.path.exists(_COEF):
+        pytest.skip("Multipole test coefficients ship only with a source checkout")
     return PotentialGPU(file=_COEF, precision=precision)
 
 

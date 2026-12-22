@@ -457,8 +457,10 @@ def run_nbody_gpu(
     if masses.shape[0] != N:
         raise ValueError(f"masses must have length N={N}, got {masses.shape[0]}")
     
-    if external_potential is not None and not AGAMA_AVAILABLE:
-        raise ImportError("Agama required for external_potential. Install Agama.")
+    # A PotentialGPU host needs no Agama; an agama.Potential cannot exist without it.
+    if external_potential is not None and not callable(getattr(external_potential, "force", None)):
+        raise TypeError("external_potential must provide a force() method "
+                        "(an agama.Potential or a PotentialGPU)")
 
     output_path = Path(output_dir)
 
