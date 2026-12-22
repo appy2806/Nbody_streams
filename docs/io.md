@@ -151,6 +151,37 @@ print(orbits.Times)     # physical times array
 
 ---
 
+## Parallel reading of large HDF5 snapshots
+
+For compressed multi-file snapshots (GIZMO / FIRE). Helper processes read chunk-aligned blocks
+into shared memory, so it is safe to call after CUDA, agama or numba have started. Values are
+identical to plain h5py.
+
+```python
+from glob import glob
+from nbody_streams import read_hdf5_parallel, gizmo_parallel_read
+
+# Raw datasets, no unit conversion. A dict selects columns; a list of names reads all.
+d = read_hdf5_parallel(sorted(glob("output/snapdir_600/*.hdf5")),
+                       {"PartType4/Coordinates": None, "PartType0/Metallicity": [0, 1]},
+                       workers=16)
+
+# gizmo_analysis, with its own calls, units and derived properties
+import gizmo_analysis as gizmo
+with gizmo_parallel_read():
+    part = gizmo.io.Read.read_snapshots(["star", "gas"], "index", 600, sim_dir)
+```
+
+- `workers` defaults to the available cores, at most 16.
+- Multi-file blocks are concatenated in the order given, so sort the file list. With ten or
+  more blocks, sort by block number: `"snapshot_600.10.hdf5"` sorts before `".2."`.
+- `gizmo_parallel_read` speeds up reading only. What `gizmo_analysis` does afterwards (units,
+  host finding, checks) still runs on one core.
+- It swaps the `h5py` name inside `gizmo_analysis.gizmo_io` for the duration of the block, so
+  do not use it from several threads at once.
+
+---
+
 ## Internal I/O functions
 
 These functions are used internally by the integrators and are not part of

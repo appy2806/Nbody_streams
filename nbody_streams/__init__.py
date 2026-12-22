@@ -22,6 +22,7 @@ from ._external import ExternalPotential
 
 # From .io
 from .nbody_io import ParticleReader
+from ._parallel_h5 import read_hdf5_parallel, gizmo_parallel_read
 
 # From .run
 from .run import (
@@ -71,6 +72,8 @@ __all__ = [
     "ExternalPotential",
     # I/O
     "ParticleReader",
+    "read_hdf5_parallel",
+    "gizmo_parallel_read",
     # Low-level integration (backward compat)
     "run_nbody_gpu",
     "run_nbody_cpu",

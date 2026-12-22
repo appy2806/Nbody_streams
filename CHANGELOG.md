@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`read_hdf5_parallel`**: reads datasets of a (multi-file) HDF5 snapshot with helper
+  processes; values identical to h5py. Compressed GIZMO/FIRE snapshots are limited by
+  single-core decompression, which threads cannot help because of h5py's global lock.
+- **`gizmo_parallel_read`**: a `with` block in which `gizmo_analysis` reads in parallel, with
+  its calls and results unchanged and the installed package untouched. m12i snapshot 600,
+  stars and gas: 27 s to 11 s with 12 processes. See "Parallel reading" in `docs/io.md`.
+
 ## [2.4.1] - 2026-12-21
 
 ### Added

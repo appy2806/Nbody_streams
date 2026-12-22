@@ -383,7 +383,7 @@ from nbody_streams import (
     compute_nbody_potential_gpu, compute_nbody_potential_cpu,
     get_gpu_info,
     # I/O
-    ParticleReader,
+    ParticleReader, read_hdf5_parallel, gizmo_parallel_read,
     # Constants
     G_DEFAULT, NBODY_UNITS,
     # GPU tree code (when libtreeGPU.so is built)
