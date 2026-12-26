@@ -5,7 +5,6 @@
   "7": "`nbody_streams.viz` — Visualization",
   "8": "convert_coords",
   "13": "generate_stream_coords",
-  "15": "tree_gravity_gpu",
   "16": "CylSplineCoefs dataclass",
   "18": "test_phase2_analytic.py",
   "22": "test_newtons_third_law.py",
