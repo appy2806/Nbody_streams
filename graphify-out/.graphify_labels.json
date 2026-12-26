@@ -21,7 +21,6 @@
   "49": "r\"\"\"Fit a spheroid (Zhao / generalised double-power-law) density profile.      I",
   "52": "treewalk_warp",
   "53": "treeGPU_interface.cu",
-  "57": "Generate num_pts points on a sphere using the Fibonacci spiral.      Points are",
   "58": "Implementation internals",
   "60": "computeMultipoles.cu",
   "65": "_find_cudart",
