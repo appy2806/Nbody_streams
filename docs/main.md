@@ -140,6 +140,7 @@ result = run_simulation(
 | `nleaf` | gpu tree | `64` | Min leaf node size. Must be in {16, 24, 32, 48, 64} |
 | `ncrit` | gpu tree | `64` | Group criticality threshold |
 | `level_split` | gpu tree | `5` | Unused; accepted for backward compatibility |
+| `cell_softening` | gpu tree | `'max'` | Softening of a cell in cell interactions: `'max'` (largest softening of its particles) or `'mean'` (mass-weighted mean of eps^2). Identical for uniform softening; see `docs/tree_gpu.md`, "Softening convention" |
 | `step_timeout_s` | gpu tree | `60.0` | Per-step watchdog timeout (seconds) before raising `RuntimeError` |
 
 ### Dynamical friction kwargs

@@ -118,7 +118,7 @@ namespace computeForces
    *   eps2_ij = max(eps_i^2, eps_j^2)
    *
    * Symmetric: max(eps_i, eps_j) == max(eps_j, eps_i) → Newton's 3rd law satisfied.
-   * Consistent with approxAcc which uses max(eps_i^2, eps_cell_max^2).
+   * Consistent with approxAcc which uses max(eps_i^2, eps_cell^2).
    *
    * iEps2[k] = eps_i^2 for query particle k in this warp group (loaded in treewalk).
    * g_ptclEps[ptclIdx] = eps_j for tree-sorted source particle (from d_ptclEpsTree).
@@ -158,14 +158,13 @@ namespace computeForces
   /******* evaluate forces from cells (multipole approximation) *******/
   /*
    * Max softening convention — consistent with directAcc:
-   *   eps2_ij = max(eps_i^2, eps_cell_max^2)
+   *   eps2_ij = max(eps_i^2, eps_cell^2)
    *
-   * eps_cell_max = max eps over all particles in the cell, computed in
-   * computeMultipoles() and stored in d_cellEpsMax.  Using the cell's max
-   * eps ensures that a tightly-softened particle (small eps_i) seeing a
-   * distant cell whose particles are coarsely softened (large eps_j) gets
-   * the same protection as in a direct interaction — avoiding the
-   * inconsistency of the old eps_i^2-only approach.
+   * eps_cell = the cell's effective softening (maximum or mass-weighted rms,
+   * see computeMultipoles), stored in d_cellEpsMax.  Either way a
+   * tightly-softened particle (small eps_i) seeing a cell whose particles
+   * are coarsely softened (large eps_j) is softened by the cell, as in a
+   * direct interaction (the old eps_i^2-only approach was not).
    */
 #ifdef  QUADRUPOLE
   template<int NI, bool FULL, typename real_t>
@@ -507,7 +506,7 @@ namespace computeForces
         const float4 * __restrict__ g_cellMonopole,
         const float4 * __restrict__ g_cellQuad0,
         const float2 * __restrict__ g_cellQuad1,
-        const float  * __restrict__ g_cellEpsMax,    /* max eps per cell (for approx interactions) */
+        const float  * __restrict__ g_cellEpsMax,    /* effective eps per cell (for approx interactions) */
         const float4 * __restrict__ g_ptcl,
         const float  * __restrict__ g_ptclEpsTree,   /* eps for tree-sorted source particles */
         const float  * __restrict__ g_ptclEpsGrp)    /* eps for group-sorted query particles */

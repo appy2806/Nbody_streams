@@ -229,11 +229,10 @@ struct Treecode
    * d_ptclVel carries eps through the tree sort before being extracted here. */
   cuda_mem<float> d_ptclEpsTree;
 
-  /* per-cell max softening (max(eps) over all particles in the cell).
+  /* per-cell effective softening eps_cell: the maximum of eps over the cell's
+   * particles (cellEpsMode 0) or their mass-weighted rms (cellEpsMode 1).
    * Populated by computeMultipoles() alongside monopole/quadrupole data.
-   * Used by approxAcc: eps2_ij = max(eps_i^2, eps_cell_max^2).
-   * This makes direct and cell-approx interactions use the same max convention,
-   * consistent with nbody_streams and standard multi-species N-body practice. */
+   * Used by approxAcc: eps2_ij = max(eps_i^2, eps_cell^2). */
   cuda_mem<float> d_cellEpsMax;
 
   /* Bottom-up multipole scratch: per-cell COM + mass in double (so node
@@ -265,6 +264,7 @@ struct Treecode
 
   double grav_potential;
   int verbose;
+  int cellEpsMode;   /* cell softening rule: 0 = max, 1 = mass-weighted rms (see d_cellEpsMax) */
 
   Treecode(const real_t _eps = 0.01, const real_t _theta = 0.75, const int _ncrit = 2*WARP_SIZE)
   {
@@ -275,6 +275,7 @@ struct Treecode
     nLeaf = 0;
     node_max = cell_max = 0;
     verbose = 1;
+    cellEpsMode = 0;
     d_domain.alloc(1);
     d_minmax.alloc(2048);
     d_level_begIdx.alloc(32);  /* max 32 levels */

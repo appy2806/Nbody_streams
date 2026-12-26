@@ -39,7 +39,11 @@ diagnostics are computed in float64.
 
 The softening convention matches nbody_streams direct-sum:
     direct:  ``eps2_ij = max(eps_i^2, eps_j^2)``
-    approx:  ``eps2_ij = max(eps_i^2, eps_cell_max^2)``  (max convention)
+    approx:  ``eps2_ij = max(eps_i^2, eps_cell^2)``
+``eps_cell`` is the largest softening of the cell's particles
+(``cell_softening="max"``, default) or the mass-weighted mean of eps^2,
+``eps_cell^2 = <eps^2>`` (``cell_softening="mean"``).  The two are identical
+for uniform softening and differ only for cells that mix softenings.
 """
 
 try:

@@ -181,6 +181,10 @@ def run_simulation(
         * ``ncrit`` (int, default 64) -- Group criticality threshold.
         * ``level_split`` (int, default 5) -- Unused; accepted for backward
           compatibility.
+        * ``cell_softening`` (str, default ``'max'``) -- Softening of a cell in
+          cell interactions: ``'max'`` (largest softening of its particles) or
+          ``'mean'`` (mass-weighted mean of eps^2).  Identical for uniform
+          softening.
         * ``step_timeout_s`` (float, default 60.0) -- Per-step watchdog timeout
           in seconds; raises ``RuntimeError`` if a step exceeds this.
 
@@ -387,7 +391,7 @@ def run_simulation(
     if architecture == "gpu" and method == "tree":
         # Remaining kwargs are forwarded to run_nbody_gpu_tree, which
         # accepts extra tree-tuning params: nleaf, ncrit, level_split,
-        # step_timeout_s.  An unrecognised key will raise TypeError there.
+        # cell_softening, step_timeout_s.  An unrecognised key will raise TypeError there.
         final_xv = run_nbody_gpu_tree(
             phase_space=phase_space,
             masses=mass_arr,

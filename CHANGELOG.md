@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`gizmo_parallel_read`**: a `with` block in which `gizmo_analysis` reads in parallel, with
   its calls and results unchanged and the installed package untouched. m12i snapshot 600,
   stars and gas: 27 s to 11 s with 12 processes. See "Parallel reading" in `docs/io.md`.
+- **GPU tree: `cell_softening` option** (`tree_gravity_gpu`, `TreeGPU`,
+  `run_nbody_gpu_tree`, and `run_simulation` with `method='tree'` on the GPU).
+  Cell (multipole) interactions use `eps2 = max(eps_i^2, eps_cell^2)`;
+  `eps_cell` is the largest softening of the cell's particles with `'max'`
+  and the mass-weighted mean of `eps^2` with `'mean'`. The rules differ only
+  for cells that mix softenings and are bitwise identical for uniform
+  softening. The default is unchanged (`'max'`). `'mean'` needs a rebuilt
+  library (`nbody-build-tree`). See "Softening convention" in
+  `docs/tree_gpu.md`.
 
 ## [2.4.1] - 2026-12-21
 

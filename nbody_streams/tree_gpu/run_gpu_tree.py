@@ -182,6 +182,7 @@ def run_nbody_gpu_tree(
     nleaf: int = 64,
     ncrit: int = 64,
     level_split: int = 5,
+    cell_softening: str = "max",
     step_timeout_s: float = 60.0,
     # External potential
     external_potential=None,
@@ -235,6 +236,11 @@ def run_nbody_gpu_tree(
         Walk group size.  Default 64.
     level_split : int, optional
         Unused; accepted for backward compatibility.  Default 5.
+    cell_softening : {"max", "mean"}, optional
+        Softening of a cell in cell (multipole) interactions: the largest
+        softening of its particles ("max", default) or the mass-weighted mean
+        of eps^2 ("mean").  Identical for uniform softening; see
+        ``tree_gravity_gpu``.
     step_timeout_s : float, optional
         Seconds before the watchdog fires a KeyboardInterrupt for a hanging
         CUDA kernel.  Default 60.
@@ -395,7 +401,7 @@ def run_nbody_gpu_tree(
                 print(f"  [{s.name}] N={s.N:,}  eps={s.softening if np.isscalar(s.softening) else 'variable'}")
         print(f"Time: {time_start:.3e} -> {time_end:.3e}  (dt={dt:.3e})")
         print(f"Steps: {n_steps:,}  ({remaining_steps:,} remaining)")
-        print(f"Tree: theta={theta}  nleaf={nleaf}  ncrit={ncrit}")
+        print(f"Tree: theta={theta}  nleaf={nleaf}  ncrit={ncrit}  cell_softening={cell_softening}")
         print(f"Softening: {softening if np.isscalar(softening) else 'per-particle'}")
         print(f"External potential: {'Yes' if external_potential is not None else 'No'}")
         if external_potential is not None:
@@ -417,7 +423,8 @@ def run_nbody_gpu_tree(
             + (f"{get_memory_fraction():.0%} of free GPU memory (tree plus integrator arrays; "
                "raise it with nbody_streams.tree_gpu.set_memory_fraction)" if cap < _IDX_CAP
                else "the 29-bit particle index (2^29 particles)") + ".")
-    tree     = TreeGPU(N, eps=0.0, theta=theta, verbose=False)
+    tree     = TreeGPU(N, eps=0.0, theta=theta, verbose=False,
+                       cell_softening=cell_softening)
     watchdog = _StepWatchdog(timeout_s=step_timeout_s)
 
     # ── Helpers ───────────────────────────────────────────────────────────────

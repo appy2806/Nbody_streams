@@ -2,7 +2,7 @@
 
 #include "cuda_primitives.h"
 
-/* Cell multipoles (monopole + quadrupole), bounding boxes and max softening.
+/* Cell multipoles (monopole + quadrupole), bounding boxes and cell softening.
  *
  * Bottom-up scheme:
  *   1. leafMultipoles   : one warp per leaf, reduces the leaf's particles.
@@ -19,6 +19,16 @@
  * from the origin.  Centres of mass are carried between levels in double
  * (d_cellComD) and child offsets d = com_child - com_parent are formed in
  * double, so node quadrupoles keep the same property.
+ *
+ * Cell softening (one value per cell, used for cell interactions), selected
+ * by Treecode::cellEpsMode:
+ *   0 (max)  : the largest eps of the cell's particles.
+ *   1 (mean) : sqrt(<eps^2>), the mass-weighted mean of eps^2 over the
+ *              cell's particles.  A leaf sums m (eps^2 - eps_ref^2) about
+ *              the softening of its first particle with mass, which is
+ *              exactly 0 for uniform softening, so that case stores exactly
+ *              the same float as mode 0; nodes combine their children in
+ *              double.
  */
 
 namespace multipoles
@@ -128,7 +138,8 @@ namespace multipoles
       boxMaxList  [cellIdx] = make_float4(rmax.x, rmax.y, rmax.z, 0.0f);
     }
 
-  /* Pass 1: one warp per leaf. */
+  /* Pass 1: one warp per leaf.  epsMode: cell softening rule (0 = max, 1 =
+   * mass-weighted rms; a leaf without mass keeps the max). */
   template<int NTHREAD2, typename real_t>
     static __global__
     __launch_bounds__(1<<NTHREAD2, 1024/(1<<NTHREAD2))
@@ -139,6 +150,7 @@ namespace multipoles
         const Particle4<real_t> *ptclPos,
         const float * __restrict__ ptclEps,     /* eps for tree-sorted particles (d_ptclEpsTree) */
         const real_t inv_theta,
+        const int epsMode,
         __out typename vec<4,real_t>::type *sizeList,
         __out typename vec<4,real_t>::type *monopoleList,
         __out typename vec<4,real_t>::type *quadrpl0List,
@@ -164,6 +176,9 @@ namespace multipoles
       double4 M = {0.0};
       Quadrupole<double> Q;
       float cellEpsMax = 0.0f;
+      double epsS = 0.0;               /* sum m (eps^2 - epsRef^2) (epsMode 1) */
+      float epsRef = 0.0f;             /* eps of the leaf's first particle with mass */
+      bool haveRef = false;
 
       const int firstBody = cell.pbeg();
       const int  lastBody = cell.pend();
@@ -194,6 +209,29 @@ namespace multipoles
         for (int k = WARP_SIZE2-1; k >= 0; k--)
           ei = fmaxf(ei, __shfl_xor_sync(0xFFFFFFFF, ei, 1<<k));
         cellEpsMax = fmaxf(cellEpsMax, ei);
+
+        if (epsMode == 1)
+        {
+          if (!haveRef)
+          {
+            /* reference softening: the first particle with mass (massless
+             * particles add 0 to the sum whatever the reference) */
+            const unsigned int hasMass = __ballot_sync(0xFFFFFFFF, ptcl.mass() > 0);
+            haveRef = hasMass != 0;
+            epsRef  = __shfl_sync(0xFFFFFFFF, ei_raw, haveRef ? __ffs(hasMass) - 1 : 0);
+          }
+          /* warp-level sum of m (eps^2 - epsRef^2).  The difference of the
+           * softenings is formed first, so the term is exactly 0 for equal
+           * softenings whatever the compiler contracts.  When epsRef is much
+           * larger than the leaf's rms eps the float sum loses relative
+           * precision ~1e-7 epsRef^2 / <eps^2> in eps_cell^2 (harmless). */
+          float ws = (i + laneIdx < lastBody)
+            ? ptcl.mass() * (ei_raw - epsRef) * (ei_raw + epsRef) : 0.0f;
+#pragma unroll
+          for (int k = WARP_SIZE2-1; k >= 0; k--)
+            ws += __shfl_xor_sync(0xFFFFFFFF, ws, 1<<k);
+          epsS += ws;
+        }
       }
 
       if (laneIdx == 0)
@@ -215,15 +253,29 @@ namespace multipoles
         /* back to absolute coordinates (the quadrupole is translation invariant) */
         const double4 comD = make_double4(M.x + refx, M.y + refy, M.z + refz, M.w);
 
+        /* mean rule: eps_cell = sqrt(epsRef^2 + d), d = epsS / mass, written
+         * as epsRef + d / (sqrt(epsRef^2 + d) + epsRef) so that d = 0 (uniform
+         * softening) returns epsRef exactly whatever the rounding of sqrtf
+         * under fast math.  A leaf without mass keeps the max. */
+        float cellEps = cellEpsMax;
+        if (epsMode == 1 && M.w > 0.0)
+        {
+          const float d = (float)(epsS * inv_mass);
+          cellEps = fminf(cellEpsMax, fmaxf(0.0f,
+                epsRef + d / (sqrtf(fmaxf(0.0f, epsRef*epsRef + d)) + epsRef)));
+        }
+
         storeCell<real_t>(cellIdx, comD, Q,
             make_float3(rmin.x, rmin.y, rmin.z), make_float3(rmax.x, rmax.y, rmax.z),
-            cellEpsMax, inv_theta,
+            cellEps, inv_theta,
             sizeList, monopoleList, quadrpl0List, quadrpl1List, epsMaxList,
             comDList, boxMinList, boxMaxList);
       }
     }
 
-  /* Pass 2: one thread per node of one level; children are already done. */
+  /* Pass 2: one thread per node of one level; children are already done.
+   * epsMode 1: the children's stored softenings are combined in double as
+   * the mass-weighted rms (which is the mass-weighted rms over the particles). */
   template<typename real_t>
     static __global__
     void nodeMultipoles(
@@ -231,6 +283,7 @@ namespace multipoles
         const int cellEnd,                      /* exclusive */
         const CellData *cells,
         const real_t inv_theta,
+        const int epsMode,
         __out typename vec<4,real_t>::type *sizeList,
         __out typename vec<4,real_t>::type *monopoleList,
         __out typename vec<4,real_t>::type *quadrpl0List,
@@ -255,6 +308,7 @@ namespace multipoles
       float3 rmin = make_float3(+1e10f, +1e10f, +1e10f);
       float3 rmax = make_float3(-1e10f, -1e10f, -1e10f);
       float cellEpsMax = 0.0f;
+      double epsS = 0.0;               /* sum m_c eps_c^2 (epsMode 1) */
       for (int k = 0; k < nChild; k++)
       {
         const int c = first + k;
@@ -269,7 +323,10 @@ namespace multipoles
         rmin.y = fminf(rmin.y, bmin.y); rmax.y = fmaxf(rmax.y, bmax.y);
         rmin.z = fminf(rmin.z, bmin.z); rmax.z = fmaxf(rmax.z, bmax.z);
         cellEpsMax = fmaxf(cellEpsMax, epsMaxList[c]);
+        epsS += cc.w * (double)epsMaxList[c] * (double)epsMaxList[c];
       }
+      const float cellEps = (epsMode == 1 && mtot > 0.0)
+        ? fminf(cellEpsMax, (float)sqrt(epsS / mtot)) : cellEpsMax;
       const double inv_mass = mtot > 0.0 ? 1.0/mtot : 0.0;
       const double4 comD = make_double4(ref.x + sx*inv_mass, ref.y + sy*inv_mass,
                                         ref.z + sz*inv_mass, mtot);
@@ -294,7 +351,7 @@ namespace multipoles
       Q.xx() *= inv_mass; Q.yy() *= inv_mass; Q.zz() *= inv_mass;
       Q.xy() *= inv_mass; Q.xz() *= inv_mass; Q.yz() *= inv_mass;
 
-      storeCell<real_t>(cellIdx, comD, Q, rmin, rmax, cellEpsMax, inv_theta,
+      storeCell<real_t>(cellIdx, comD, Q, rmin, rmax, cellEps, inv_theta,
           sizeList, monopoleList, quadrpl0List, quadrpl1List, epsMaxList,
           comDList, boxMinList, boxMaxList);
     }
@@ -324,7 +381,7 @@ void Treecode<real_t>::computeMultipoles()
     const int nblock   = (nLeaves-1)/NWARP + 1;
     multipoles::leafMultipoles<NTHREAD2,real_t><<<nblock,NTHREAD>>>(
         nLeaves, d_leafList, d_cellDataList, d_ptclPos,
-        d_ptclEpsTree.ptr, inv_theta,
+        d_ptclEpsTree.ptr, inv_theta, cellEpsMode,
         d_cellSize, d_cellMonopole, d_cellQuad0, d_cellQuad1, d_cellEpsMax.ptr,
         d_cellComD.ptr, d_cellBoxMin.ptr, d_cellBoxMax.ptr);
   }
@@ -344,7 +401,7 @@ void Treecode<real_t>::computeMultipoles()
       if (beg < 0 || end > nCells || end <= beg) continue;
       const int nblock = (end - beg - 1)/NTHREAD + 1;
       multipoles::nodeMultipoles<real_t><<<nblock,NTHREAD>>>(
-          beg, end, d_cellDataList, inv_theta,
+          beg, end, d_cellDataList, inv_theta, cellEpsMode,
           d_cellSize, d_cellMonopole, d_cellQuad0, d_cellQuad1, d_cellEpsMax.ptr,
           d_cellComD.ptr, d_cellBoxMin.ptr, d_cellBoxMax.ptr);
     }

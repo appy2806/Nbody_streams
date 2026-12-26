@@ -23,8 +23,12 @@ Pre-allocated handle for time-stepping loops (avoids ~27 ms malloc per step):
 Softening convention  (max convention — matches nbody_streams)
 --------------------
 Direct particle-particle:  eps2_ij = max(eps_i^2, eps_j^2)
-Cell approximation:        eps2_ij = max(eps_i^2, eps_cell_max^2)
+Cell approximation:        eps2_ij = max(eps_i^2, eps_cell^2)
 Both are Plummer: r^2 -> r^2 + eps2.
+eps_cell is one value per cell: the largest softening of its particles
+(``cell_softening="max"``, the default) or the mass-weighted mean of eps^2,
+eps_cell^2 = <eps^2> (``cell_softening="mean"``).  The two are identical for
+uniform softening and differ only for cells that mix softenings.
 
 Performance note
 ----------------
@@ -178,6 +182,15 @@ _lib.tree_alloc.argtypes  = [_ptr, _int]
 _lib.tree_set_verbose.argtypes = [_ptr, _int]
 _lib.tree_set_theta.argtypes   = [_ptr, _flt]
 
+# Cell softening rule; a library built before the option existed lacks the
+# symbols and supports only "max".
+_CELL_SOFTENING = {"max": 0, "mean": 1}
+_HAS_CELL_SOFTENING = hasattr(_lib, "tree_set_cell_softening")
+if _HAS_CELL_SOFTENING:
+    _lib.tree_set_cell_softening.argtypes = [_ptr, _int]
+    _lib.tree_get_cell_softening.argtypes = [_ptr]
+    _lib.tree_get_cell_softening.restype  = _int
+
 # Primary load: pos + mass + per-particle eps (float* GPU pointer)
 _lib.tree_set_pos_mass_eps_device.argtypes = [
     _ptr, _int,
@@ -236,6 +249,17 @@ def _coerce_eps(eps, n: int) -> cp.ndarray:
         raise ValueError("softening must be > 0 for every particle")
     return eps_arr
 
+def _cell_softening_mode(value) -> int:
+    """Library mode (0 or 1) of a ``cell_softening`` value."""
+    if not isinstance(value, str) or value not in _CELL_SOFTENING:
+        raise ValueError(
+            f"cell_softening must be 'max' or 'mean', got {value!r}")
+    if value == "mean" and not _HAS_CELL_SOFTENING:
+        raise RuntimeError(
+            "cell_softening='mean' is not in this libtreeGPU.so: "
+            "rebuild libtreeGPU.so with nbody-build-tree")
+    return _CELL_SOFTENING[value]
+
 # ---------------------------------------------------------------------------
 # Reusable tree handle
 # ---------------------------------------------------------------------------
@@ -256,6 +280,11 @@ class TreeGPU:
         Barnes-Hut opening angle.
     verbose : bool
         Print timing/interaction counts from the C++ layer.
+    cell_softening : {"max", "mean"}
+        Softening of a cell in cell (multipole) interactions: the largest
+        softening of its particles ("max", default) or the mass-weighted mean
+        of eps^2 ("mean").  See ``tree_gravity_gpu``.  Can be changed between
+        force calls through the ``cell_softening`` attribute.
 
     Usage
     -----
@@ -266,13 +295,14 @@ class TreeGPU:
     """
 
     def __init__(self, n: int, eps: float = 0.0, theta: float = 0.6,
-                 verbose: bool = False):
+                 verbose: bool = False, cell_softening: str = "max"):
         self._ptr = None   # so close()/__del__ are safe if the checks below fail
         if int(n) != n or n < 0:
             raise ValueError(f"n must be a non-negative integer, got {n}")
         n = int(n)
         if not 0.0 < theta < 1.15:
             raise ValueError(f"theta must be in (0, 1.15), got {theta}")
+        mode = _cell_softening_mode(cell_softening)
         cap = _max_n()
         if n > cap:
             raise ValueError(
@@ -282,11 +312,14 @@ class TreeGPU:
                    else "the 29-bit particle index (2^29 particles)") + ".")
         self._ptr = _lib.tree_new(_flt(eps), _flt(theta))
         _lib.tree_set_verbose(self._ptr, int(verbose))
+        if _HAS_CELL_SOFTENING:
+            _lib.tree_set_cell_softening(self._ptr, mode)
         if n > 0:   # n = 0: no buffers; tree_gravity_gpu returns empty arrays
             _lib.tree_alloc(self._ptr, n)
         self.n = n
         self.eps = eps
         self._theta = float(theta)
+        self._cell_softening = cell_softening
         # Softening array validated by the last tree_gravity_gpu call; the
         # same array object is not re-checked (the check costs a host sync).
         self._eps_checked = None
@@ -317,6 +350,18 @@ class TreeGPU:
             raise ValueError(f"theta must be in (0, 1.15), got {value}")
         _lib.tree_set_theta(self._ptr, _flt(value))
         self._theta = float(value)
+
+    @property
+    def cell_softening(self) -> str:
+        """Cell softening rule ("max" or "mean") used by the next force evaluation."""
+        return self._cell_softening
+
+    @cell_softening.setter
+    def cell_softening(self, value: str):
+        mode = _cell_softening_mode(value)
+        if _HAS_CELL_SOFTENING:
+            _lib.tree_set_cell_softening(self._ptr, mode)
+        self._cell_softening = value
 
     def close(self):
         if getattr(self, "_ptr", None) is not None:
@@ -363,6 +408,7 @@ def tree_gravity_gpu(
     verbose: bool       = False,
     tree: TreeGPU | None = None,
     center=None,
+    cell_softening: str | None = None,
 ) -> tuple[cp.ndarray, cp.ndarray]:
     """
     Compute gravitational accelerations and potential using the GPU tree code
@@ -383,7 +429,8 @@ def tree_gravity_gpu(
         - scalar  → uniform softening, broadcast to all N particles.
         - array   → per-particle softening for multi-species simulations.
         Kernel uses: direct:  eps2_ij = max(eps_i^2, eps_j^2)
-                     approx:  max(eps_i^2, eps_cell_max^2)  (max convention)
+                     approx:  max(eps_i^2, eps_cell^2), with eps_cell set by
+                              ``cell_softening``
     G : float
         Gravitational constant.  Default: kpc / (km/s)^2 / Msun.
     theta : float, optional
@@ -408,6 +455,17 @@ def tree_gravity_gpu(
         (adds ~0.2 ms at N = 1e6).  Pass the progenitor position when most of
         the mass has been stripped and the mean lies far from the bound core.
         Ignored for float32 ``pos``.
+    cell_softening : {"max", "mean"}, optional
+        Softening of a cell in cell (multipole) interactions.
+        - "max": ``eps2 = max(eps_i^2, eps_cell_max^2)``, with the largest
+          softening of the cell's particles.  A cell that mixes softenings
+          applies the largest one to all of its mass.
+        - "mean": ``eps2 = max(eps_i^2, <eps^2>_cell)``, with the
+          mass-weighted mean of eps^2 over the cell's particles; correct to
+          first order in eps^2/d^2 for a mixed cell.
+        The two are identical for uniform softening.  Default:
+        ``tree.cell_softening`` when a handle is passed, else "max".  Passing
+        a value together with ``tree`` updates the handle's setting.
 
     With a ``tree`` handle, an ``eps`` array is checked for positive values
     only the first time that array object is passed: modify it in place
@@ -462,11 +520,14 @@ def tree_gravity_gpu(
     if owns_tree:
         # eps=0.0 is a dummy global value; per-particle eps drives everything
         tree = TreeGPU(n, eps=0.0, theta=0.6 if theta is None else theta,
-                       verbose=verbose)
+                       verbose=verbose,
+                       cell_softening="max" if cell_softening is None else cell_softening)
     else:
         assert n == tree.n, f"pos has {n} particles but tree was allocated for {tree.n}"
         if theta is not None and theta != tree.theta:
             tree.theta = theta
+        if cell_softening is not None and cell_softening != tree.cell_softening:
+            tree.cell_softening = cell_softening
     _tree = tree._ptr
 
     try:
