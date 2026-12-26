@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-26
+
 ### Added
 
 - **`read_hdf5_parallel`**: reads datasets of a (multi-file) HDF5 snapshot with helper
