@@ -264,7 +264,7 @@ struct Treecode
 
   double grav_potential;
   int verbose;
-  int cellEpsMode;   /* cell softening rule: 0 = max, 1 = mass-weighted rms (see d_cellEpsMax) */
+  int cellEpsMode;   /* cell softening rule: 0 = max, 1 = mass-weighted rms (default; see d_cellEpsMax) */
 
   Treecode(const real_t _eps = 0.01, const real_t _theta = 0.75, const int _ncrit = 2*WARP_SIZE)
   {
@@ -275,7 +275,7 @@ struct Treecode
     nLeaf = 0;
     node_max = cell_max = 0;
     verbose = 1;
-    cellEpsMode = 0;
+    cellEpsMode = 1;
     d_domain.alloc(1);
     d_minmax.alloc(2048);
     d_level_begIdx.alloc(32);  /* max 32 levels */

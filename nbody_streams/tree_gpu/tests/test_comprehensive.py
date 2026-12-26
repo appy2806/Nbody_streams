@@ -17,7 +17,7 @@ Notes on softening conventions
 -------------------------------
 nbody_streams  uses  eps_ij  = max(eps_i, eps_j)                [direct]
 tree_gpu       uses  eps2_ij = max(eps_i^2, eps_j^2)            [direct]
-                     eps2_ij = max(eps_i^2, eps_cell_max^2)      [cell approx]
+                     eps2_ij = max(eps_i^2, eps_cell^2)          [cell approx]
 
 These are the same physical convention.  Multi-species tests compare directly
 against nbody_streams (both use max).  A custom small-N CuPy direct-sum is also
@@ -300,7 +300,7 @@ def test_multi_species():
     cp.cuda.runtime.deviceSynchronize()
 
     print(f"  Softening convention used by both: eps2_ij = max(eps_i^2, eps_j^2)  [direct]")
-    print(f"                                     eps2_ij = max(eps_i^2, eps_cell_max^2) [cell]")
+    print(f"                                     eps2_ij = max(eps_i^2, eps_cell^2) [cell]")
 
     for label, mask in [("stars (eps=0.05)", ~is_dm), ("DM   (eps=0.20)", is_dm)]:
         ae = rel_err_stats(acc_ref[mask], acc_tree[mask])

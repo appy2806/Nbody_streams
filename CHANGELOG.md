@@ -18,12 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GPU tree: `cell_softening` option** (`tree_gravity_gpu`, `TreeGPU`,
   `run_nbody_gpu_tree`, and `run_simulation` with `method='tree'` on the GPU).
   Cell (multipole) interactions use `eps2 = max(eps_i^2, eps_cell^2)`;
-  `eps_cell` is the largest softening of the cell's particles with `'max'`
-  and the mass-weighted mean of `eps^2` with `'mean'`. The rules differ only
-  for cells that mix softenings and are bitwise identical for uniform
-  softening. The default is unchanged (`'max'`). `'mean'` needs a rebuilt
-  library (`nbody-build-tree`). See "Softening convention" in
-  `docs/tree_gpu.md`.
+  `eps_cell` is the mass-weighted mean of `eps^2` over the cell's particles
+  with `'mean'` and their largest softening with `'max'`. The rules differ
+  only for cells that mix softenings and are bitwise identical for uniform
+  softening. See "Softening convention" in `docs/tree_gpu.md`.
+
+### Changed
+
+- **GPU tree: cells are softened with the mass-weighted mean of `eps^2`**
+  (`cell_softening='mean'` is the default; before, the largest softening in
+  the cell). Runs with one softening for all particles are unchanged, bit for
+  bit. Runs that give species different softenings change: the largest
+  softening was applied to all of a mixed cell's mass, which softened the
+  forces from its small-softening particles. For a star cluster (0.15 pc) in a
+  minihalo (2.3 pc) at theta = 0.6 that was a 13% median force error on the
+  stars and a 10.6% too large half-mass radius after 40 crossing times,
+  against 1.0% and 0.7% with the mean; for dwarfs with 29 pc / 4 pc both rules
+  are at 3e-4. `cell_softening='max'` restores the old rule. Rebuild the
+  library (`nbody-build-tree`): with an older `libtreeGPU.so` the default
+  falls back to `'max'` with a warning.
 
 ## [2.4.1] - 2026-12-21
 

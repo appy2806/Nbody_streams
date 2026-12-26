@@ -112,7 +112,7 @@ def test_small_n_single_particle_is_zero(small_n_results):
 
 def test_small_n_matches_direct_sum(small_n_results):
     for r in small_n_results:
-        # acc tolerance: cell approximations soften with max(eps_i, eps_cell_max),
+        # acc tolerance: cell approximations soften with max(eps_i, eps_cell),
         # not the pairwise max, an O(eps^2/r^2) ~ 1e-4 difference here
         if r["n"] >= 2:
             assert r["acc_err"] < 2e-3 and r["phi_err"] < 2e-4, r

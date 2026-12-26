@@ -79,7 +79,7 @@ tree (one-shot: allocates and frees the tree per call).
 | `verbose` | bool | Print timing / interaction counts from the C++ layer. |
 | `tree` | `TreeGPU` or None | Pre-allocated tree handle. Skips the per-call allocation (~40 ms at N = 1M on an RTX 3080 Laptop, more than the force pass itself). |
 | `center` | array_like `(3,)` or None | Centre subtracted from float64 `pos` before the float32 cast.  Default: subsample centre of mass.  Ignored for float32 `pos`. |
-| `cell_softening` | `"max"`, `"mean"` or None | Softening of a cell in cell interactions (see the softening convention below). Default: `tree.cell_softening` when a handle is passed (a value passed together with `tree` updates the handle), else `"max"`. |
+| `cell_softening` | `"mean"`, `"max"` or None | Softening of a cell in cell interactions (see the softening convention below). Default: `tree.cell_softening` when a handle is passed (a value passed together with `tree` updates the handle), else `"mean"`. |
 
 **Returns**
 
@@ -92,9 +92,9 @@ tree (one-shot: allocates and frees the tree per call).
 
 - Direct particle-particle: `eps2_ij = max(eps_i^2, eps_j^2)`
 - Cell approximation: `eps2_ij = max(eps_i^2, eps_cell^2)`, where `eps_cell`
-  is the largest softening of the cell's particles (`cell_softening="max"`,
-  the default) or the mass-weighted mean of `eps^2` over them,
-  `eps_cell^2 = <eps^2>` (`cell_softening="mean"`).  The two rules are
+  is the mass-weighted mean of `eps^2` over the cell's particles,
+  `eps_cell^2 = <eps^2>` (`cell_softening="mean"`, the default), or their
+  largest softening (`cell_softening="max"`).  The two rules are
   identical for uniform softening; see
   [Softening convention](#softening-convention).
 
@@ -135,12 +135,12 @@ context manager.
 | `eps` | float | Default fallback softening length. |
 | `theta` | float | Barnes-Hut opening angle, in (0, 1.15). |
 | `verbose` | bool | Print timing from C++ layer. |
-| `cell_softening` | `"max"` or `"mean"` | Softening of a cell in cell interactions (see [Softening convention](#softening-convention)). Default `"max"`. |
+| `cell_softening` | `"mean"` or `"max"` | Softening of a cell in cell interactions (see [Softening convention](#softening-convention)). Default `"mean"`. |
 
 **Attributes and methods**
 
 - `theta` — settable property; the new value applies from the next force call.
-- `cell_softening` — settable property (`"max"` or `"mean"`); the new value
+- `cell_softening` — settable property (`"mean"` or `"max"`); the new value
   applies from the next force call.
 - `build_stats()` — dict with the last build's `cells`, `nodes`, `leaves`,
   `levels`, `work_items` and the build capacities `cell_capacity`,
@@ -201,7 +201,7 @@ run_nbody_gpu_tree(
     nleaf=64,
     ncrit=64,
     level_split=5,
-    cell_softening="max",
+    cell_softening=None,
     step_timeout_s=60.0,
     external_potential=None,
     external_update_interval=1,
@@ -236,7 +236,7 @@ evaluations through `tree_gravity_gpu`.
 | `nleaf` | int | Max particles per leaf cell (must be in {16,24,32,48,64}). Default 64. |
 | `ncrit` | int | Walk group size. Default 64. |
 | `level_split` | int | Unused; accepted for backward compatibility (groups are cut from tree cells, see Phase 3). Default 5. |
-| `cell_softening` | `"max"` or `"mean"` | Softening of a cell in cell interactions (see [Softening convention](#softening-convention)). Default `"max"`. |
+| `cell_softening` | `"mean"` or `"max"` | Softening of a cell in cell interactions (see [Softening convention](#softening-convention)). Default `"mean"`. |
 | `step_timeout_s` | float | Seconds before the watchdog fires `KeyboardInterrupt` for a hanging CUDA kernel. Default 60. |
 | `external_potential` | potential object or None | External time-varying potential: `agama.Potential`, `PotentialGPU`, or [your own host](run.md#your-own-host-potential). |
 | `external_update_interval` | int | Evaluate external potential every N steps. Default 1. |
@@ -474,10 +474,10 @@ Per cell this stores:
   uses the trace explicitly), stored as `float4 + float2` in `d_cellQuad0/1`.
 - **Opening radius** `(l/theta + s)^2` in `d_cellSize.w` (see below), from the
   tight particle bounding box (union of the children's boxes for nodes).
-- **Cell softening** `d_cellEpsMax[cell]`: `max(eps_k)` over the cell's
-  particles (`cell_softening="max"`) or `sqrt(<eps_k^2>)`, mass-weighted
-  (`cell_softening="mean"`; evaluated so that uniform softening stores exactly
-  the same value under both rules).
+- **Cell softening** `d_cellEpsMax[cell]`: `sqrt(<eps_k^2>)`, mass-weighted
+  over the cell's particles (`cell_softening="mean"`), or `max(eps_k)`
+  (`cell_softening="max"`).  The mean is evaluated so that uniform softening
+  stores exactly the same value under both rules.
 
 A cell whose particles are all massless gets zero mass and quadrupole and a
 finite COM inside the cell, so it contributes nothing to the forces.
@@ -569,8 +569,8 @@ over-softening of heavy dark-matter particles onto light stellar particles).
 
 | `cell_softening` | `eps_cell` |
 |---|---|
-| `"max"` (default) | The largest softening of any particle in the cell. A cell that mixes softenings applies the largest one to all of its mass. |
-| `"mean"` | `sqrt(<eps^2>)`, the mass-weighted mean of `eps^2` over the cell's particles. Correct to first order in `eps^2/d^2` for a cell that mixes softenings. |
+| `"mean"` (default) | `sqrt(<eps^2>)`, the mass-weighted mean of `eps^2` over the cell's particles. Correct to first order in `eps^2/d^2` for a cell that mixes softenings. |
+| `"max"` | The largest softening of any particle in the cell. A cell that mixes softenings applies the largest one to all of its mass. This was the only rule before 2.4.2. |
 
 The two rules give identical forces for uniform softening.  They differ only
 for cells that mix particles of different softening (for example stars
@@ -578,6 +578,8 @@ embedded in dark matter with a larger softening): there `"max"` softens the
 force from the cell's small-softening particles with the large softening.
 A cell without mass (massless tracers only) keeps the maximum under both
 rules.  Direct particle-particle interactions do not depend on the rule.
+With a `libtreeGPU.so` built before 2.4.2 the default falls back to `"max"`
+with a warning, and `"mean"` raises; rebuild with `nbody-build-tree`.
 
 Measured against a float64 direct sum with `max(eps_i, eps_j)` (theta = 0.6,
 relative force error of the small-softening species, median / 99th
@@ -793,7 +795,7 @@ The Python layer calls `libtreeGPU.so` via `ctypes`.  Exported C symbols:
 | `tree_alloc` | `(Tree*, n)` | `cudaMalloc` all buffers |
 | `tree_set_verbose` | `(Tree*, verbose)` | Timing / interaction-count output |
 | `tree_set_theta` | `(Tree*, theta)` | Change the opening angle of an existing handle |
-| `tree_set_cell_softening` | `(Tree*, mode)` | Cell softening rule: 0 = max (default), 1 = mass-weighted mean of eps^2 |
+| `tree_set_cell_softening` | `(Tree*, mode)` | Cell softening rule: 0 = max, 1 = mass-weighted mean of eps^2 (default) |
 | `tree_get_cell_softening` | `(Tree*) → int` | Current cell softening rule |
 | `tree_set_pos_mass_eps_device` | `(Tree*, n, x, y, z, mass, eps)` | Load per-particle eps |
 | `tree_set_pos_mass_device` | `(Tree*, n, x, y, z, mass)` | Uniform-eps path |

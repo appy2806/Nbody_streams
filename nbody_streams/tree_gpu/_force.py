@@ -25,9 +25,9 @@ Softening convention  (max convention — matches nbody_streams)
 Direct particle-particle:  eps2_ij = max(eps_i^2, eps_j^2)
 Cell approximation:        eps2_ij = max(eps_i^2, eps_cell^2)
 Both are Plummer: r^2 -> r^2 + eps2.
-eps_cell is one value per cell: the largest softening of its particles
-(``cell_softening="max"``, the default) or the mass-weighted mean of eps^2,
-eps_cell^2 = <eps^2> (``cell_softening="mean"``).  The two are identical for
+eps_cell is one value per cell: the mass-weighted mean of eps^2 over its
+particles, eps_cell^2 = <eps^2> (``cell_softening="mean"``, the default), or
+their largest softening (``cell_softening="max"``).  The two are identical for
 uniform softening and differ only for cells that mix softenings.
 
 Performance note
@@ -41,6 +41,7 @@ per-particle path has negligible overhead over the old single-eps path.
 import ctypes
 import ctypes.util
 import os
+import warnings
 import numpy as np
 
 try:
@@ -182,8 +183,8 @@ _lib.tree_alloc.argtypes  = [_ptr, _int]
 _lib.tree_set_verbose.argtypes = [_ptr, _int]
 _lib.tree_set_theta.argtypes   = [_ptr, _flt]
 
-# Cell softening rule; a library built before the option existed lacks the
-# symbols and supports only "max".
+# Cell softening rule.  The default is "mean"; a library built before the
+# option existed lacks the symbols and supports only "max".
 _CELL_SOFTENING = {"max": 0, "mean": 1}
 _HAS_CELL_SOFTENING = hasattr(_lib, "tree_set_cell_softening")
 if _HAS_CELL_SOFTENING:
@@ -249,6 +250,18 @@ def _coerce_eps(eps, n: int) -> cp.ndarray:
         raise ValueError("softening must be > 0 for every particle")
     return eps_arr
 
+def _default_cell_softening() -> str:
+    """The default rule: "mean", or "max" (with a warning) on a library built
+    before the option existed."""
+    if _HAS_CELL_SOFTENING:
+        return "mean"
+    warnings.warn(
+        "this libtreeGPU.so was built before cell_softening='mean' existed; "
+        "using cell_softening='max'. Rebuild it with nbody-build-tree. The "
+        "two rules differ only when particles have different softenings.",
+        RuntimeWarning, stacklevel=3)
+    return "max"
+
 def _cell_softening_mode(value) -> int:
     """Library mode (0 or 1) of a ``cell_softening`` value."""
     if not isinstance(value, str) or value not in _CELL_SOFTENING:
@@ -280,11 +293,11 @@ class TreeGPU:
         Barnes-Hut opening angle.
     verbose : bool
         Print timing/interaction counts from the C++ layer.
-    cell_softening : {"max", "mean"}
-        Softening of a cell in cell (multipole) interactions: the largest
-        softening of its particles ("max", default) or the mass-weighted mean
-        of eps^2 ("mean").  See ``tree_gravity_gpu``.  Can be changed between
-        force calls through the ``cell_softening`` attribute.
+    cell_softening : {"mean", "max"}, optional
+        Softening of a cell in cell (multipole) interactions: the
+        mass-weighted mean of eps^2 over its particles ("mean", default) or
+        their largest softening ("max").  See ``tree_gravity_gpu``.  Can be
+        changed between force calls through the ``cell_softening`` attribute.
 
     Usage
     -----
@@ -295,13 +308,15 @@ class TreeGPU:
     """
 
     def __init__(self, n: int, eps: float = 0.0, theta: float = 0.6,
-                 verbose: bool = False, cell_softening: str = "max"):
+                 verbose: bool = False, cell_softening: str | None = None):
         self._ptr = None   # so close()/__del__ are safe if the checks below fail
         if int(n) != n or n < 0:
             raise ValueError(f"n must be a non-negative integer, got {n}")
         n = int(n)
         if not 0.0 < theta < 1.15:
             raise ValueError(f"theta must be in (0, 1.15), got {theta}")
+        if cell_softening is None:
+            cell_softening = _default_cell_softening()
         mode = _cell_softening_mode(cell_softening)
         cap = _max_n()
         if n > cap:
@@ -455,17 +470,18 @@ def tree_gravity_gpu(
         (adds ~0.2 ms at N = 1e6).  Pass the progenitor position when most of
         the mass has been stripped and the mean lies far from the bound core.
         Ignored for float32 ``pos``.
-    cell_softening : {"max", "mean"}, optional
+    cell_softening : {"mean", "max"}, optional
         Softening of a cell in cell (multipole) interactions.
-        - "max": ``eps2 = max(eps_i^2, eps_cell_max^2)``, with the largest
-          softening of the cell's particles.  A cell that mixes softenings
-          applies the largest one to all of its mass.
         - "mean": ``eps2 = max(eps_i^2, <eps^2>_cell)``, with the
           mass-weighted mean of eps^2 over the cell's particles; correct to
-          first order in eps^2/d^2 for a mixed cell.
+          first order in eps^2/d^2 for a cell that mixes softenings.
+        - "max": ``eps2 = max(eps_i^2, eps_cell_max^2)``, with the largest
+          softening of the cell's particles.  A cell that mixes softenings
+          applies the largest one to all of its mass (the rule before 2.4.2).
         The two are identical for uniform softening.  Default:
-        ``tree.cell_softening`` when a handle is passed, else "max".  Passing
-        a value together with ``tree`` updates the handle's setting.
+        ``tree.cell_softening`` when a handle is passed, else "mean" ("max",
+        with a warning, on a libtreeGPU.so built before 2.4.2).  Passing a
+        value together with ``tree`` updates the handle's setting.
 
     With a ``tree`` handle, an ``eps`` array is checked for positive values
     only the first time that array object is passed: modify it in place
@@ -520,8 +536,7 @@ def tree_gravity_gpu(
     if owns_tree:
         # eps=0.0 is a dummy global value; per-particle eps drives everything
         tree = TreeGPU(n, eps=0.0, theta=0.6 if theta is None else theta,
-                       verbose=verbose,
-                       cell_softening="max" if cell_softening is None else cell_softening)
+                       verbose=verbose, cell_softening=cell_softening)
     else:
         assert n == tree.n, f"pos has {n} particles but tree was allocated for {tree.n}"
         if theta is not None and theta != tree.theta:

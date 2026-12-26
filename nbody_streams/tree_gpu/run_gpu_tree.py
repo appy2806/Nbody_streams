@@ -64,7 +64,8 @@ except ImportError:
     from nbody_streams.species import Species, _build_particle_arrays  # type: ignore[no-redef]
 
 from .._external import _HostForce
-from ._force import tree_gravity_gpu, TreeGPU, G_DEFAULT, _max_n, _IDX_CAP, get_memory_fraction
+from ._force import (tree_gravity_gpu, TreeGPU, G_DEFAULT, _max_n, _IDX_CAP, get_memory_fraction,
+                     _default_cell_softening)
 
 # GPU memory the integrator allocates per particle beyond what the TreeGPU
 # guard counts (the float64 pos/vel, float32/float64 masses and float32
@@ -182,7 +183,7 @@ def run_nbody_gpu_tree(
     nleaf: int = 64,
     ncrit: int = 64,
     level_split: int = 5,
-    cell_softening: str = "max",
+    cell_softening: str | None = None,
     step_timeout_s: float = 60.0,
     # External potential
     external_potential=None,
@@ -236,11 +237,11 @@ def run_nbody_gpu_tree(
         Walk group size.  Default 64.
     level_split : int, optional
         Unused; accepted for backward compatibility.  Default 5.
-    cell_softening : {"max", "mean"}, optional
-        Softening of a cell in cell (multipole) interactions: the largest
-        softening of its particles ("max", default) or the mass-weighted mean
-        of eps^2 ("mean").  Identical for uniform softening; see
-        ``tree_gravity_gpu``.
+    cell_softening : {"mean", "max"}, optional
+        Softening of a cell in cell (multipole) interactions: the
+        mass-weighted mean of eps^2 over its particles ("mean", default) or
+        their largest softening ("max", the rule before 2.4.2).  Identical
+        for uniform softening; see ``tree_gravity_gpu``.
     step_timeout_s : float, optional
         Seconds before the watchdog fires a KeyboardInterrupt for a hanging
         CUDA kernel.  Default 60.
@@ -389,6 +390,8 @@ def run_nbody_gpu_tree(
         snap_idx = int(np.searchsorted(snapshot_steps, start_step, side="left"))
 
     remaining_steps = n_steps - start_step
+    if cell_softening is None:
+        cell_softening = _default_cell_softening()
 
     # ── Header ────────────────────────────────────────────────────────────────
     if verbose:

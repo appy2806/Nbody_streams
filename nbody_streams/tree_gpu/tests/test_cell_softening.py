@@ -2,10 +2,10 @@
 test_cell_softening.py -- The ``cell_softening`` option of the GPU tree.
 
 Cell (multipole) interactions use eps2 = max(eps_i^2, eps_cell^2), with
-eps_cell the largest softening of the cell's particles ("max", default) or
-the mass-weighted mean of eps^2 ("mean").
+eps_cell the mass-weighted mean of eps^2 over the cell's particles ("mean",
+default) or their largest softening ("max").
 
-  1. The default is "max".
+  1. The default is "mean".
   2. Uniform softening: "mean" and "max" are bitwise identical.
   3. Mixed softening: "mean" lowers the force error of the small-softening
      species and leaves the large-softening species unchanged.
@@ -14,6 +14,8 @@ the mass-weighted mean of eps^2 ("mean").
   6. Invalid values raise ValueError.
   7. Massless tracers do not enter the cell softening.
   8. run_nbody_gpu_tree accepts cell_softening.
+  9. A library built before the option existed: the default falls back to
+     "max" with a warning, an explicit "mean" raises.
 """
 
 import tempfile
@@ -68,14 +70,18 @@ def _rel_err(acc, ref, idx):
     return np.linalg.norm(a - ref, axis=1) / np.linalg.norm(ref, axis=1)
 
 
-def test_default_is_max():
+def test_default_is_mean():
     pos, mass, eps, _ = _two_species(20_000)
     with TreeGPU(100) as tree:
-        assert tree.cell_softening == "max"
-        assert _force._lib.tree_get_cell_softening(tree._ptr) == 0
+        assert tree.cell_softening == "mean"
+        assert _force._lib.tree_get_cell_softening(tree._ptr) == 1
     acc0, phi0 = tree_gravity_gpu(pos, mass, eps, G=1.0)
-    acc1, phi1 = tree_gravity_gpu(pos, mass, eps, G=1.0, cell_softening="max")
+    acc1, phi1 = tree_gravity_gpu(pos, mass, eps, G=1.0, cell_softening="mean")
     assert cp.array_equal(acc0, acc1) and cp.array_equal(phi0, phi1)
+    # a handle without the argument, and None, mean the default too
+    with TreeGPU(len(pos)) as tree:
+        acc2, phi2 = tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree, cell_softening=None)
+    assert cp.array_equal(acc0, acc2) and cp.array_equal(phi0, phi2)
 
 
 @pytest.mark.parametrize("n", [20_000, 100_000])
@@ -129,29 +135,29 @@ def test_switch_rule_on_reused_handle():
         return cp.array_equal(res[0], one[rule][0]) and cp.array_equal(res[1], one[rule][1])
 
     with TreeGPU(n) as tree:
-        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "max")
-        # the keyword updates the handle ...
-        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree,
-                                     cell_softening="mean"), "mean")
-        assert tree.cell_softening == "mean"
-        assert _force._lib.tree_get_cell_softening(tree._ptr) == 1
-        # ... which keeps it when the keyword is omitted
         assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "mean")
+        # the keyword updates the handle ...
         assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree,
                                      cell_softening="max"), "max")
         assert tree.cell_softening == "max"
-        # the attribute does the same
-        tree.cell_softening = "mean"
-        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "mean")
-
-    with TreeGPU(n, cell_softening="mean") as tree:
+        assert _force._lib.tree_get_cell_softening(tree._ptr) == 0
+        # ... which keeps it when the keyword is omitted
+        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "max")
+        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree,
+                                     cell_softening="mean"), "mean")
         assert tree.cell_softening == "mean"
-        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "mean")
+        # the attribute does the same
+        tree.cell_softening = "max"
+        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "max")
+
+    with TreeGPU(n, cell_softening="max") as tree:
+        assert tree.cell_softening == "max"
+        assert same(tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree), "max")
 
 
 def test_invalid_value_raises():
     pos, mass, eps, _ = _two_species(1000)
-    for bad in ("median", "MEAN", 1, None):
+    for bad in ("median", "MEAN", 1):
         with pytest.raises(ValueError, match="cell_softening"):
             TreeGPU(1000, cell_softening=bad)
     with pytest.raises(ValueError, match="cell_softening"):
@@ -161,7 +167,9 @@ def test_invalid_value_raises():
             tree_gravity_gpu(pos, mass, eps, G=1.0, tree=tree, cell_softening="median")
         with pytest.raises(ValueError, match="cell_softening"):
             tree.cell_softening = "median"
-        assert tree.cell_softening == "max"
+        with pytest.raises(ValueError, match="cell_softening"):
+            tree.cell_softening = None
+        assert tree.cell_softening == "mean"
 
 
 def test_massless_tracers_do_not_enter_cell_softening():
@@ -207,3 +215,19 @@ def test_run_nbody_gpu_tree_cell_softening():
             run_nbody_gpu_tree(xv0, cp.asnumpy(mass), 0.0, 5e-3, 1e-3, cp.asnumpy(eps),
                                G=1.0, cell_softening="median", output_dir=d,
                                save_snapshots=False, verbose=False, restart_interval=None)
+
+
+def test_library_without_the_option(monkeypatch):
+    """Python-side behaviour with a libtreeGPU.so built before the option
+    existed (simulated: the library calls are skipped, as they would be)."""
+    monkeypatch.setattr(_force, "_HAS_CELL_SOFTENING", False)
+    with pytest.warns(RuntimeWarning, match="nbody-build-tree"):
+        tree = TreeGPU(100)
+    assert tree.cell_softening == "max"
+    with pytest.raises(RuntimeError, match="nbody-build-tree"):
+        tree.cell_softening = "mean"
+    tree.close()
+    with pytest.raises(RuntimeError, match="nbody-build-tree"):
+        TreeGPU(100, cell_softening="mean")
+    with TreeGPU(100, cell_softening="max") as tree:
+        assert tree.cell_softening == "max"

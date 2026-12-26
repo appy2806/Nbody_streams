@@ -181,10 +181,10 @@ def run_simulation(
         * ``ncrit`` (int, default 64) -- Group criticality threshold.
         * ``level_split`` (int, default 5) -- Unused; accepted for backward
           compatibility.
-        * ``cell_softening`` (str, default ``'max'``) -- Softening of a cell in
-          cell interactions: ``'max'`` (largest softening of its particles) or
-          ``'mean'`` (mass-weighted mean of eps^2).  Identical for uniform
-          softening.
+        * ``cell_softening`` (str, default ``'mean'``) -- Softening of a cell in
+          cell interactions: ``'mean'`` (mass-weighted mean of eps^2 over its
+          particles) or ``'max'`` (their largest softening).  Identical for
+          uniform softening.
         * ``step_timeout_s`` (float, default 60.0) -- Per-step watchdog timeout
           in seconds; raises ``RuntimeError`` if a step exceeds this.
 

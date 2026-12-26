@@ -10,8 +10,8 @@
  *     - g_ptclEpsTree for source particles (eps_j)
  *   Direct interaction uses: eps2_ij = max(eps_i^2, eps_j^2)
  *   Cell approximation uses: eps2_ij = max(eps_i^2, eps_cell^2), where
- *     eps_cell is the maximum eps of the cell's particles (default) or
- *     their mass-weighted rms (tree_set_cell_softening)
+ *     eps_cell is the mass-weighted rms eps of the cell's particles
+ *     (default) or their maximum (tree_set_cell_softening)
  */
 #include "Treecode.h"
 #include <cstdio>
@@ -267,12 +267,12 @@ extern "C" {
         if (tree) tree->theta = theta;
     }
 
-    /* Cell softening rule: 0 = maximum eps of the cell's particles (default),
-     * 1 = their mass-weighted rms.  It only enters computeMultipoles, so
+    /* Cell softening rule: 0 = maximum eps of the cell's particles,
+     * 1 = their mass-weighted rms (default).  It only enters computeMultipoles, so
      * changing it between force calls on a reused handle takes effect at the
      * next call. */
     void tree_set_cell_softening(Tree* tree, int mode) {
         if (tree) tree->cellEpsMode = (mode == 1) ? 1 : 0;
     }
-    int tree_get_cell_softening(Tree* tree) { return tree ? tree->cellEpsMode : 0; }
+    int tree_get_cell_softening(Tree* tree) { return tree ? tree->cellEpsMode : 1; }
 }
