@@ -9,6 +9,9 @@ Scripts behind the Performance section of the top-level README.
 | `plot_timings.py` | The README figure `plots/acceleration_timings.png` from the sweeps | PNG |
 | `large_n_check.py` | Correctness above 2^28 particles: tree forces of high-index particles against a float64 direct sum (H200) | stdout |
 | `tillicum_job.sh` | Slurm job for the H200 runs (`TASK=sweeps`, `maxn_call`, `maxn_run`, `validate`) | |
+| `cell_softening/static_errors.py` | GPU tree force and potential errors per species against a float64 direct sum, for both `cell_softening` rules; dwarfs, clusters in a minihalo and synthetic controls (`cell_softening/common.py`) | `data/cell_softening_static_<label>_<tag>.json` |
+| `cell_softening/dynamics.py` | The same initial conditions evolved by direct summation and by the tree with each rule: energy, Lagrangian radii, central dispersion and density of the stars, against the chaos floor and the seed scatter | `data/cell_softening_dynamics_<label>_<system>_<variant>_<tag>.json` |
+| `cell_softening/speed_ratio.py` | Cost of `cell_softening="mean"` relative to `"max"`, interleaved in one process (a ratio, not a timing) | `data/cell_softening_speed_<label>.json` |
 
 Labels used in the figure: `rtx3080` (RTX 3080 Laptop + i9-11980HK, also the
 CPU and FMM lines), `l40`, `h200`.
